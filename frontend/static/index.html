@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>K8s Log Analyzer</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M4 5h16M4 10h10M4 15h13M4 20h7"/><circle cx="19" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      <span>K8s Log Analyzer</span>
+    </div>
+    <div id="bundleChips" class="bundle-chips"></div>
+    <div class="top-actions">
+      <label class="btn" title="Ajouter un ou plusieurs bundles (.zip)">
+        <input id="fileInput" type="file" accept=".zip,application/zip" multiple hidden>
+        + Ajouter un bundle
+      </label>
+      <button id="exportBtn" class="btn primary" disabled>Exporter le rapport</button>
+    </div>
+  </header>
+
+  <nav id="tabs" class="tabs" hidden>
+    <button data-tab="overview" class="active">Synthèse</button>
+    <button data-tab="findings">Anomalies <span class="count" id="findingsCount"></span></button>
+    <button data-tab="timeline">Chronologie</button>
+    <button data-tab="pods">Pods</button>
+    <button data-tab="signatures">Signatures</button>
+    <button data-tab="logs">Explorateur de logs</button>
+  </nav>
+
+  <main id="main">
+    <section id="welcome" class="welcome">
+      <div id="dropzone" class="dropzone">
+        <svg viewBox="0 0 24 24" width="48" height="48" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M12 16V4m0 0-4 4m4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+        <h1>Déposez les log bundles du client</h1>
+        <p>Glissez-déposez un ou plusieurs fichiers <code>.zip</code> ici, ou <label class="link">parcourez<input id="fileInput2" type="file" accept=".zip" multiple hidden></label>.</p>
+        <div class="bundle-hints">
+          <div class="hint"><span class="tag both">Kubernetes</span><code>logs-bundle.zip</code><small>logs des pods, <code>pod.yaml</code> et <code>manifest.json</code> (optionnel)</small></div>
+        </div>
+        <p class="privacy">🔒 L'analyse est faite entièrement dans votre navigateur : aucune donnée n'est envoyée sur le réseau.</p>
+      </div>
+    </section>
+
+    <section id="loading" class="loading" hidden>
+      <div class="loading-card">
+        <h2>Analyse en cours…</h2>
+        <div id="loadingList"></div>
+      </div>
+    </section>
+
+    <section id="view-overview" class="view" hidden></section>
+    <section id="view-findings" class="view" hidden></section>
+    <section id="view-timeline" class="view" hidden></section>
+    <section id="view-pods" class="view" hidden></section>
+    <section id="view-signatures" class="view" hidden></section>
+    <section id="view-logs" class="view view-logs" hidden></section>
+  </main>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="dropOverlay" class="drop-overlay" hidden><div>Déposez pour ajouter le bundle</div></div>
+
+  <script src="js/zip.js"></script>
+  <script src="js/parsers.js"></script>
+  <script src="js/knowledge.js"></script>
+  <script src="js/analyzer.js"></script>
+  <script src="js/ui.js"></script>
+</body>
+</html>

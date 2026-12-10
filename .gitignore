@@ -1,0 +1,16 @@
+# Log bundles clients : ne jamais versionner (données potentiellement sensibles)
+*.zip
+*.log
+*.tar.gz
+*.tgz
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Éditeurs / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
