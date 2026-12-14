@@ -126,7 +126,7 @@
     reanalyze();
   }
 
-  /* ---------------- VictoriaLogs (via server.py --victorialogs) ---------------- */
+  /* ---------------- VictoriaLogs (via server.py, URL saisie dans l'app ou --victorialogs) ---------------- */
   const vlDialog = $('#vlDialog');
   // Analyse des bases de données : --databases côté serveur, ou ?databases dans l'URL
   const setDatabases = on => {
@@ -138,7 +138,10 @@
   fetch('api/config').then(r => r.ok ? r.json() : null).then(cfg => {
     if (!cfg) return;
     setDatabases(!!cfg.databases);
-    if (!cfg.victorialogs) return;
+    // Dernière URL utilisée dans ce navigateur, sinon celle du serveur, sinon le port par défaut
+    let saved = '';
+    try { saved = localStorage.getItem('vlUrl') || ''; } catch (err) { /* stockage indisponible */ }
+    $('#vlUrl').value = saved || cfg.victorialogs_url || 'http://127.0.0.1:9428';
     $('#vlBtn').hidden = false;
     $('#vlHint').hidden = false;
     $('#vlNote').textContent = cfg.kubectl ? "L'état des pods et des nœuds est ajouté via kubectl."
@@ -149,15 +152,17 @@
   $('#vlForm').addEventListener('submit', e => {
     e.preventDefault();
     vlDialog.close();
-    loadFromVictoriaLogs($('#vlSince').value, $('#vlNs').value);
+    const url = $('#vlUrl').value.trim();
+    try { localStorage.setItem('vlUrl', url); } catch (err) { /* stockage indisponible */ }
+    loadFromVictoriaLogs(url, $('#vlSince').value, $('#vlNs').value);
   });
 
-  async function loadFromVictoriaLogs(since, ns) {
+  async function loadFromVictoriaLogs(url, since, ns) {
     show('loading');
-    $('#loadingList').innerHTML = `<div class="load-item" id="ldVl"><div class="name"><span>VictoriaLogs — ${esc(since)}${ns.trim() ? ' — ' + esc(ns) : ''}</span><span class="pct"></span></div>
+    $('#loadingList').innerHTML = `<div class="load-item" id="ldVl"><div class="name"><span>VictoriaLogs ${esc(url)} — ${esc(since)}${ns.trim() ? ' — ' + esc(ns) : ''}</span><span class="pct"></span></div>
       <div class="bar"><div style="width:100%;opacity:.35"></div></div><div class="sub">requête en cours côté serveur…</div></div>`;
     try {
-      const r = await fetch('api/vlogs/bundle?' + new URLSearchParams({ since, ns }));
+      const r = await fetch('api/vlogs/bundle?' + new URLSearchParams({ url, since, ns }));
       if (!r.ok) {
         let msg = 'HTTP ' + r.status;
         try { msg = (await r.json()).error || msg; } catch (err) { /* réponse non JSON */ }

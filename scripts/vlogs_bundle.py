@@ -58,6 +58,18 @@ def parse_duration(s):
     return int(m[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m[2]]
 
 
+def check_url(url):
+    """URL de VictoriaLogs : http(s)://hôte[:port][/préfixe], sans paramètres ni identifiants."""
+    u = urllib.parse.urlparse((url or "").strip())
+    try:
+        port = u.port
+    except ValueError:
+        raise BundleError(f"Port invalide dans l'URL de VictoriaLogs : {url!r}") from None
+    if u.scheme not in ("http", "https") or not u.hostname or port == 0 or u.query or u.fragment or u.username:
+        raise BundleError(f"URL de VictoriaLogs invalide : {url!r} (exemple : http://127.0.0.1:9428)")
+    return f"{u.scheme}://{u.netloc}{u.path}".rstrip("/")
+
+
 def check_namespace(ns):
     if not NAME_RE.match(ns):
         raise BundleError(f"Nom de namespace invalide : {ns!r}")
@@ -238,6 +250,7 @@ def build_bundle(url, since="1h", namespaces=(), fields=None, limit=DEFAULT_LIMI
     log = log or (lambda msg: print(msg, file=sys.stderr))
     since_seconds = parse_duration(since)
     namespaces = [check_namespace(n) for n in namespaces if n]
+    url = check_url(url)
     vl = VictoriaLogs(url, headers=headers)
 
     f = detect_fields(vl, since, fields)

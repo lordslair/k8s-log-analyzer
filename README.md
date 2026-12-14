@@ -70,13 +70,13 @@ ssh -L 8080:127.0.0.1:8080 <machine>
 
 Il suffit ensuite de glisser-déposer le `.zip` dans la page.
 
-Pour charger les logs directement depuis VictoriaLogs, sans passer par un `.zip` :
+Pour charger les logs directement depuis VictoriaLogs, sans passer par un `.zip`, utilise le bouton « Depuis VictoriaLogs » de l'app. Il permet de saisir l'URL de VictoriaLogs (`http(s)://hôte:port`), une fenêtre de temps et des namespaces. L'app retient la dernière URL utilisée dans le navigateur. `--victorialogs` fixe l'URL proposée par défaut :
 
 ```bash
 python3 frontend/server.py --victorialogs http://127.0.0.1:9428 --with-kubectl
 ```
 
-Un bouton « Depuis VictoriaLogs » apparaît alors dans l'app, pour choisir une fenêtre de temps et des namespaces. Le serveur construit le bundle et l'app l'analyse comme un fichier déposé. `--with-kubectl` ajoute l'état des pods et des nœuds, avec le contexte kubectl courant du serveur (`--kube-context` pour en choisir un autre). Sans cette option, l'app n'affiche que les logs.
+C'est le serveur qui interroge VictoriaLogs : l'URL doit être joignable depuis la machine du serveur, pas depuis ton poste. Il accepte n'importe quelle URL saisie dans l'app ; garde donc l'écoute par défaut sur `127.0.0.1` (accès par tunnel SSH). Le serveur construit le bundle et l'app l'analyse comme un fichier déposé. `--with-kubectl` ajoute l'état des pods et des nœuds, avec le contexte kubectl courant du serveur (`--kube-context` pour en choisir un autre). Sans cette option, l'app n'affiche que les logs.
 
 #### Analyse des bases de données
 

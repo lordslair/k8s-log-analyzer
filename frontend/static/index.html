@@ -64,6 +64,9 @@
   <dialog id="vlDialog" class="vl-dialog">
     <form id="vlForm" method="dialog">
       <h2>Charger depuis VictoriaLogs</h2>
+      <label>URL de VictoriaLogs <small>(http(s)://hôte:port)</small>
+        <input id="vlUrl" type="text" placeholder="http://127.0.0.1:9428" autocomplete="url" spellcheck="false" required>
+      </label>
       <label>Fenêtre de temps
         <select id="vlSince">
           <option value="5m">5 dernières minutes</option>

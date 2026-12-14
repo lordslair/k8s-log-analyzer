@@ -67,8 +67,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         if url.path == "/api/config":
-            return self._json(200, {"victorialogs": bool(VLOGS["url"]), "kubectl": VLOGS["kubectl"],
-                                    "databases": APP["databases"]})
+            return self._json(200, {"victorialogs": bool(VLOGS["url"]), "victorialogs_url": VLOGS["url"] or "",
+                                    "kubectl": VLOGS["kubectl"], "databases": APP["databases"]})
         if url.path == "/api/vlogs/bundle":
             return self._vlogs_bundle(urllib.parse.parse_qs(url.query))
         if url.path.startswith("/api/"):
@@ -76,14 +76,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def _vlogs_bundle(self, qs):
-        if not VLOGS["url"]:
-            return self._json(404, {"error": "VictoriaLogs n'est pas configuré (lancer server.py avec --victorialogs URL)"})
+        # URL choisie dans l'app, sinon celle de --victorialogs
+        vl_url = (qs.get("url") or [""])[0].strip() or VLOGS["url"]
+        if not vl_url:
+            return self._json(400, {"error": "Aucune URL de VictoriaLogs : la saisir dans l'app ou lancer server.py avec --victorialogs URL"})
         since = (qs.get("since") or ["15m"])[0]
         namespaces = [n.strip() for n in (qs.get("ns") or [""])[0].split(",") if n.strip()]
         messages = []
         try:
             name, data, summary = vlogs_bundle.build_bundle(
-                VLOGS["url"], since, namespaces, VLOGS["fields"], VLOGS["limit"], VLOGS["kubectl"],
+                vl_url, since, namespaces, VLOGS["fields"], VLOGS["limit"], VLOGS["kubectl"],
                 VLOGS["context"], headers=VLOGS["headers"], log=lambda m: (messages.append(m), print(m)))
         except vlogs_bundle.BundleError as e:
             return self._json(400, {"error": str(e)})
@@ -105,7 +107,7 @@ def main():
     parser.add_argument("--databases", action="store_true",
                         help="analyser aussi les bases de données présentes dans les logs (Redis, MySQL/MariaDB, MongoDB, PostgreSQL)")
     parser.add_argument("--victorialogs", default=os.environ.get("VLOGS_URL"), metavar="URL",
-                        help="URL de VictoriaLogs (ex. http://127.0.0.1:9428) : active le chargement direct dans l'app")
+                        help="URL de VictoriaLogs proposée par défaut dans l'app (ex. http://127.0.0.1:9428) ; modifiable dans l'app")
     parser.add_argument("--with-kubectl", action="store_true",
                         help="ajouter l'état des pods et des nœuds via kubectl (contexte courant de ce serveur)")
     parser.add_argument("--kube-context", help="contexte kubeconfig à utiliser avec --with-kubectl")
