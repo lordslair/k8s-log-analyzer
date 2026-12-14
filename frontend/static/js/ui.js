@@ -126,6 +126,48 @@
     reanalyze();
   }
 
+  /* ---------------- VictoriaLogs (via server.py --victorialogs) ---------------- */
+  const vlDialog = $('#vlDialog');
+  fetch('api/config').then(r => r.ok ? r.json() : null).then(cfg => {
+    if (!cfg || !cfg.victorialogs) return;
+    $('#vlBtn').hidden = false;
+    $('#vlHint').hidden = false;
+    $('#vlNote').textContent = cfg.kubectl ? "L'état des pods et des nœuds est ajouté via kubectl."
+      : "Logs seulement : l'état des pods (phase, redémarrages) n'est pas disponible dans ce mode.";
+  }).catch(() => {});
+  $('#vlBtn').onclick = $('#vlLink').onclick = () => vlDialog.showModal();
+  $('#vlCancel').onclick = () => vlDialog.close();
+  $('#vlForm').addEventListener('submit', e => {
+    e.preventDefault();
+    vlDialog.close();
+    loadFromVictoriaLogs($('#vlSince').value, $('#vlNs').value);
+  });
+
+  async function loadFromVictoriaLogs(since, ns) {
+    show('loading');
+    $('#loadingList').innerHTML = `<div class="load-item" id="ldVl"><div class="name"><span>VictoriaLogs — ${esc(since)}${ns.trim() ? ' — ' + esc(ns) : ''}</span><span class="pct"></span></div>
+      <div class="bar"><div style="width:100%;opacity:.35"></div></div><div class="sub">requête en cours côté serveur…</div></div>`;
+    try {
+      const r = await fetch('api/vlogs/bundle?' + new URLSearchParams({ since, ns }));
+      if (!r.ok) {
+        let msg = 'HTTP ' + r.status;
+        try { msg = (await r.json()).error || msg; } catch (err) { /* réponse non JSON */ }
+        throw new Error(msg);
+      }
+      const name = r.headers.get('X-Bundle-Name') || `victorialogs-${since}.zip`;
+      const summary = JSON.parse(r.headers.get('X-Bundle-Summary') || '{}');
+      if (summary.truncated) alert(`La limite de lignes a été atteinte (${num(summary.lines)} lignes) : seule une partie de la fenêtre est chargée. Réduisez la fenêtre ou filtrez par namespace.`);
+      const buf = await r.arrayBuffer();
+      await handleFiles([new File([buf], name, { type: 'application/zip' })]);
+    } catch (err) {
+      console.error(err);
+      const el = $('#ldVl');
+      el.classList.add('error');
+      $('.sub', el).textContent = 'Erreur : ' + (err && err.message || err);
+      setTimeout(() => show(S.bundles.length ? 'app' : 'welcome'), 6000);
+    }
+  }
+
   function reanalyze() {
     if (!S.bundles.length) { S.model = null; renderChips(); show('welcome'); return; }
     S.model = L.analyze(S.bundles);

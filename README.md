@@ -1,1 +1,79 @@
 ## k8s-log-analyzer
+
+Outil d'analyse de log bundles Kubernetes. L'analyse est faite entièrement dans le navigateur : les logs ne sont jamais envoyés à un serveur.
+
+### Générer le bundle à fournir
+
+Le bundle se génère avec [scripts/collect-bundle.sh](scripts/collect-bundle.sh), depuis une machine qui a accès au cluster avec `kubectl`. Le script ne fait que lire : il ne modifie rien dans le cluster.
+
+```bash
+./scripts/collect-bundle.sh -s 24h
+```
+
+Cette commande produit `logs-bundle-<contexte>-<date>.zip` dans le dossier courant. C'est ce fichier qu'il faut fournir.
+
+Options :
+
+| Option | Rôle | Défaut |
+|---|---|---|
+| `-s DURÉE` | fenêtre de logs, en `h`, `m` ou `s` (ex. `6h`, `90m`) | `24h` |
+| `-n NAMESPACE` | namespace à collecter (répétable) | tous |
+| `-c CONTEXTE` | contexte kubeconfig | contexte courant |
+| `-o FICHIER` | nom de l'archive | `logs-bundle-<contexte>-<date>.zip` |
+
+Exemple : `./scripts/collect-bundle.sh -s 6h -n kube-system -n flux-system -o incident.zip`
+
+Prérequis :
+- `kubectl`, avec le droit de lister les pods et de lire leurs logs. Lister les nœuds est facultatif : sans ce droit, l'onglet Nœuds sera simplement vide.
+- `zip` ou `python3`, pour créer l'archive.
+
+Contenu de l'archive :
+
+```
+logs-bundle-<contexte>-<date>/
+├── manifest.json                      # cluster, date, fenêtre, nœuds, pods, redémarrages
+└── <namespace>/<pod>/
+    ├── pod.yaml                       # kubectl get pod -o yaml
+    ├── <conteneur>.log                # kubectl logs --timestamps --since=<durée>
+    └── <conteneur>.previous.log       # instance précédente, si le conteneur a redémarré
+```
+
+Les logs doivent être horodatés (`--timestamps`) : c'est ce qui permet de construire la chronologie.
+
+### Générer le bundle depuis VictoriaLogs
+
+Si les logs du cluster sont envoyés dans VictoriaLogs (vlagent, OpenTelemetry collector, Vector, Fluent Bit…), le script peut les y lire au lieu d'appeler `kubectl logs` pour chaque conteneur. C'est beaucoup plus rapide : un seul appel à VictoriaLogs, plus deux appels `kubectl` pour l'état des pods et des nœuds.
+
+```bash
+./scripts/collect-bundle.sh -V http://127.0.0.1:9428 -s 15m
+```
+
+Les options `-s`, `-n`, `-c` et `-o` restent valables. Ce mode demande `python3`. Pour les cas particuliers, `scripts/vlogs_bundle.py` s'appelle aussi directement (`--help` pour la liste des options) :
+- `--fields ns,pod,conteneur` force les noms des champs Kubernetes. Par défaut, ils sont détectés automatiquement (`k8s.namespace.name`, `kubernetes.pod_namespace`…).
+- `--no-kubectl` produit un bundle avec les logs seulement.
+- `--limit N` fixe le nombre maximal de lignes (2 000 000 par défaut).
+- `--account-id` et `--project-id` servent pour un VictoriaLogs multi-tenant.
+
+Différences avec le mode `kubectl logs` : il n'y a pas de fichiers `.previous.log`, car les logs de toutes les instances d'un conteneur sont regroupés dans le même fichier. Les `pod.yaml` sont réduits aux statuts des conteneurs, qui sont les seules informations que l'app utilise.
+
+### Consulter l'app
+
+```bash
+python3 frontend/server.py            # écoute sur 127.0.0.1:8080
+```
+
+Depuis ton poste, ouvre un tunnel puis va sur http://localhost:8080 :
+
+```bash
+ssh -L 8080:127.0.0.1:8080 <machine>
+```
+
+Il suffit ensuite de glisser-déposer le `.zip` dans la page.
+
+Pour charger les logs directement depuis VictoriaLogs, sans passer par un `.zip` :
+
+```bash
+python3 frontend/server.py --victorialogs http://127.0.0.1:9428 --with-kubectl
+```
+
+Un bouton « Depuis VictoriaLogs » apparaît alors dans l'app, pour choisir une fenêtre de temps et des namespaces. Le serveur construit le bundle et l'app l'analyse comme un fichier déposé. `--with-kubectl` ajoute l'état des pods et des nœuds, avec le contexte kubectl courant du serveur (`--kube-context` pour en choisir un autre). Sans cette option, l'app n'affiche que les logs.

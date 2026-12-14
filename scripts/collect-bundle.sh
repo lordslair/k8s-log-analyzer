@@ -8,17 +8,20 @@
 #   <bundle>/<namespace>/<pod>/<conteneur>.previous.log   (si le conteneur a redémarré)
 #
 # Prérequis : kubectl (avec accès en lecture au cluster), et zip ou python3.
+# Avec -V, les logs sont lus dans VictoriaLogs (plus rapide) : python3 est alors requis.
 # Lecture seule : le script ne modifie rien dans le cluster.
 set -euo pipefail
 
 usage() {
   cat <<EOF
-Usage : $0 [-s DURÉE] [-n NAMESPACE]... [-c CONTEXTE] [-o FICHIER.zip]
+Usage : $0 [-s DURÉE] [-n NAMESPACE]... [-c CONTEXTE] [-o FICHIER.zip] [-V URL]
 
   -s DURÉE      fenêtre de logs à collecter, en h, m ou s (défaut : 24h)
   -n NAMESPACE  namespace à collecter (répétable ; défaut : tous)
   -c CONTEXTE   contexte kubeconfig à utiliser (défaut : contexte courant)
   -o FICHIER    archive à produire (défaut : logs-bundle-<contexte>-<date>.zip)
+  -V URL        lire les logs dans VictoriaLogs (ex. http://127.0.0.1:9428) au lieu de
+                kubectl logs ; kubectl ne sert alors qu'à l'état des pods et des nœuds
 EOF
   exit "${1:-0}"
 }
@@ -27,16 +30,27 @@ SINCE=24h
 NAMESPACES=()
 CONTEXT=""
 OUTPUT=""
-while getopts "s:n:c:o:h" opt; do
+VLOGS_URL=""
+while getopts "s:n:c:o:V:h" opt; do
   case "$opt" in
     s) SINCE=$OPTARG ;;
     n) NAMESPACES+=("$OPTARG") ;;
     c) CONTEXT=$OPTARG ;;
     o) OUTPUT=$OPTARG ;;
+    V) VLOGS_URL=$OPTARG ;;
     h) usage 0 ;;
     *) usage 1 ;;
   esac
 done
+
+if [[ -n "$VLOGS_URL" ]]; then
+  command -v python3 >/dev/null || { echo "python3 est requis avec -V" >&2; exit 1; }
+  args=(--url "$VLOGS_URL" --since "$SINCE")
+  for ns in "${NAMESPACES[@]}"; do args+=(-n "$ns"); done
+  [[ -n "$CONTEXT" ]] && args+=(-c "$CONTEXT")
+  [[ -n "$OUTPUT" ]] && args+=(-o "$OUTPUT")
+  exec python3 "$(dirname "$0")/vlogs_bundle.py" "${args[@]}"
+fi
 
 case "$SINCE" in
   *h) SINCE_SECONDS=$(( ${SINCE%h} * 3600 )) ;;

@@ -18,6 +18,7 @@
         <input id="fileInput" type="file" accept=".zip,application/zip" multiple hidden>
         + Ajouter un bundle
       </label>
+      <button id="vlBtn" class="btn" hidden title="Charger les logs depuis VictoriaLogs">Depuis VictoriaLogs</button>
       <button id="exportBtn" class="btn primary" disabled>Exporter le rapport</button>
     </div>
   </header>
@@ -40,6 +41,7 @@
         <div class="bundle-hints">
           <div class="hint"><span class="tag both">Kubernetes</span><code>logs-bundle.zip</code><small>logs des pods, <code>pod.yaml</code> et <code>manifest.json</code> (optionnel)</small></div>
         </div>
+        <p id="vlHint" hidden>ou <a id="vlLink">chargez les logs directement depuis VictoriaLogs</a>.</p>
         <p class="privacy">🔒 L'analyse est faite entièrement dans votre navigateur : aucune donnée n'est envoyée sur le réseau.</p>
       </div>
     </section>
@@ -58,6 +60,29 @@
     <section id="view-signatures" class="view" hidden></section>
     <section id="view-logs" class="view view-logs" hidden></section>
   </main>
+
+  <dialog id="vlDialog" class="vl-dialog">
+    <form id="vlForm" method="dialog">
+      <h2>Charger depuis VictoriaLogs</h2>
+      <label>Fenêtre de temps
+        <select id="vlSince">
+          <option value="5m">5 dernières minutes</option>
+          <option value="15m" selected>15 dernières minutes</option>
+          <option value="1h">Dernière heure</option>
+          <option value="6h">6 dernières heures</option>
+          <option value="24h">24 dernières heures</option>
+        </select>
+      </label>
+      <label>Namespaces <small>(séparés par des virgules ; vide = tous)</small>
+        <input id="vlNs" type="text" placeholder="kube-system, flux-system" autocomplete="off">
+      </label>
+      <p id="vlNote" class="dim"></p>
+      <div class="vl-actions">
+        <button type="button" class="btn" id="vlCancel">Annuler</button>
+        <button type="submit" class="btn primary">Charger</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="tooltip" class="tooltip" hidden></div>
   <div id="dropOverlay" class="drop-overlay" hidden><div>Déposez pour ajouter le bundle</div></div>

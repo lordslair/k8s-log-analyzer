@@ -8,14 +8,28 @@ Par défaut il n'écoute que sur 127.0.0.1, pour être consulté via un tunnel S
     ssh -L 8080:127.0.0.1:8080 <machine>
 puis ouvrir http://localhost:8080 dans le navigateur local.
 
-Usage : python3 server.py [--host 127.0.0.1] [--port 8080]
+Avec --victorialogs URL, l'app propose aussi de charger les logs directement depuis
+VictoriaLogs : le serveur construit alors le bundle (scripts/vlogs_bundle.py) et le
+renvoie au navigateur, qui l'analyse comme un .zip déposé.
+
+Usage : python3 server.py [--host 127.0.0.1] [--port 8080] [--victorialogs URL [--with-kubectl]]
 """
 import argparse
 import functools
 import http.server
+import json
 import os
+import sys
+import urllib.parse
 
-STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(HERE, "static")
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+import vlogs_bundle  # noqa: E402
+
+# Renseigné au démarrage à partir des options
+VLOGS = {"url": None, "kubectl": False, "context": None, "fields": None, "limit": vlogs_bundle.DEFAULT_LIMIT,
+         "headers": {}}
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -37,6 +51,48 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404)
         return None
 
+    def _send(self, code, body, ctype, extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        if url.path == "/api/config":
+            return self._json(200, {"victorialogs": bool(VLOGS["url"]), "kubectl": VLOGS["kubectl"]})
+        if url.path == "/api/vlogs/bundle":
+            return self._vlogs_bundle(urllib.parse.parse_qs(url.query))
+        if url.path.startswith("/api/"):
+            return self._json(404, {"error": "Route inconnue"})
+        return super().do_GET()
+
+    def _vlogs_bundle(self, qs):
+        if not VLOGS["url"]:
+            return self._json(404, {"error": "VictoriaLogs n'est pas configuré (lancer server.py avec --victorialogs URL)"})
+        since = (qs.get("since") or ["15m"])[0]
+        namespaces = [n.strip() for n in (qs.get("ns") or [""])[0].split(",") if n.strip()]
+        messages = []
+        try:
+            name, data, summary = vlogs_bundle.build_bundle(
+                VLOGS["url"], since, namespaces, VLOGS["fields"], VLOGS["limit"], VLOGS["kubectl"],
+                VLOGS["context"], headers=VLOGS["headers"], log=lambda m: (messages.append(m), print(m)))
+        except vlogs_bundle.BundleError as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:  # erreur inattendue : la remonter lisiblement à l'app
+            return self._json(502, {"error": f"Échec de la construction du bundle : {e}"})
+        self._send(200, data, "application/zip", {
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "X-Bundle-Name": name,
+            "X-Bundle-Summary": json.dumps(summary),
+        })
+
 
 def main():
     parser = argparse.ArgumentParser(description="Sert K8s Log Analyzer en local.")
@@ -44,11 +100,24 @@ def main():
                         help="adresse d'écoute (défaut : 127.0.0.1, accessible uniquement en local / tunnel SSH)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")),
                         help="port d'écoute (défaut : 8080)")
+    parser.add_argument("--victorialogs", default=os.environ.get("VLOGS_URL"), metavar="URL",
+                        help="URL de VictoriaLogs (ex. http://127.0.0.1:9428) : active le chargement direct dans l'app")
+    parser.add_argument("--with-kubectl", action="store_true",
+                        help="ajouter l'état des pods et des nœuds via kubectl (contexte courant de ce serveur)")
+    parser.add_argument("--kube-context", help="contexte kubeconfig à utiliser avec --with-kubectl")
+    parser.add_argument("--vlogs-fields", help="noms des champs namespace,pod,conteneur (défaut : détection automatique)")
+    parser.add_argument("--vlogs-limit", type=int, default=vlogs_bundle.DEFAULT_LIMIT,
+                        help=f"nombre maximal de lignes par chargement (défaut : {vlogs_bundle.DEFAULT_LIMIT})")
     args = parser.parse_args()
+    VLOGS.update(url=args.victorialogs, kubectl=args.with_kubectl, context=args.kube_context,
+                 fields=args.vlogs_fields, limit=args.vlogs_limit)
 
     handler = functools.partial(Handler, directory=STATIC_DIR)
     with http.server.ThreadingHTTPServer((args.host, args.port), handler) as httpd:
         print(f"K8s Log Analyzer servi sur http://{args.host}:{args.port} (Ctrl+C pour arrêter)")
+        if VLOGS["url"]:
+            print(f"Chargement direct depuis VictoriaLogs : {VLOGS['url']}"
+                  + (" (+ état du cluster via kubectl)" if VLOGS["kubectl"] else ""))
         if args.host in ("127.0.0.1", "localhost"):
             print(f"Depuis ton poste : ssh -L {args.port}:127.0.0.1:{args.port} <cette machine>, "
                   f"puis http://localhost:{args.port}")

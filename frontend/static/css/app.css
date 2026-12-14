@@ -293,3 +293,11 @@ table.data .mono { word-break: break-all; }
   .logs-layout { grid-template-columns: 1fr; }
   .logs-side { display: none; }
 }
+
+/* Fenêtre « Charger depuis VictoriaLogs » */
+.vl-dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 22px; min-width: 380px; }
+.vl-dialog::backdrop { background: rgba(0, 0, 0, .6); }
+.vl-dialog h2 { margin: 0 0 14px; font-size: 16px; }
+.vl-dialog label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 13px; }
+.vl-dialog small { color: var(--text-3); }
+.vl-dialog .vl-actions { display: flex; justify-content: flex-end; gap: 8px; }

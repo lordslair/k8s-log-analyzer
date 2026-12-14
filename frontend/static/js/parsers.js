@@ -66,6 +66,16 @@
           out.l = lvl(o.level || o.severity || o.lvl);
           out.c = o.logger || o.controller || o.component || '';
           out.m = (o.msg || o.message || '') + (o.error ? ' — ' + o.error : '');
+          // Logs d'accès HTTP en JSON (Caddy, ou lignes reconstruites depuis VictoriaLogs)
+          const method = o.method || o['request.method'] || (o.request && o.request.method);
+          const st = +o.status;
+          if (method && st >= 100 && st < 600) {
+            const uri = o.uri || o['request.uri'] || (o.request && o.request.uri) || '';
+            out.h = st; out.c = out.c || 'http';
+            if (st >= 500 && out.l < 3) out.l = 3;
+            out.m = method + ' ' + uri + ' → ' + st;
+            if (o.latency_ms) { out.ms = +o.latency_ms; out.m += ' (' + out.ms + ' ms)'; }
+          }
         }
         return out;
       } catch (e) { /* not JSON, fall through */ }
