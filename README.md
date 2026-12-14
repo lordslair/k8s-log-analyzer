@@ -92,3 +92,22 @@ L'onglet Anomalies analyse alors aussi les bases de données présentes dans les
 - **Inventaire** : une anomalie de niveau info liste les bases détectées, avec leur nombre de lignes et d'erreurs.
 
 Les combiner : `python3 frontend/server.py --databases --victorialogs http://127.0.0.1:9428 --with-kubectl`.
+
+### Docker
+
+```bash
+docker build -t k8s-log-analyzer .
+docker run --rm -p 127.0.0.1:8080:8080 k8s-log-analyzer --databases
+```
+
+Ou avec Compose : `docker compose up -d --build` ([compose.yaml](compose.yaml)). Les options du serveur se passent après le nom de l'image, ou dans `command:` avec Compose.
+
+- **Port** : dans le conteneur, le serveur écoute sur toutes les interfaces (`HOST=0.0.0.0`). Publie le port sur `127.0.0.1` côté hôte, comme ci-dessus, pour qu'il ne soit accessible que par le tunnel SSH.
+- **VictoriaLogs** : dans le conteneur, `127.0.0.1` désigne le conteneur lui-même. Pour un service de l'hôte (VictoriaLogs, `kubectl port-forward`), utilise `http://host.docker.internal:<port>` avec `--add-host host.docker.internal:host-gateway`. Ce service doit alors écouter sur l'interface Docker (`kubectl port-forward --address 172.17.0.1 …`) et le pare-feu de l'hôte doit laisser passer ce trafic. Le plus simple, surtout avec un pare-feu comme UFW, est le réseau de l'hôte :
+
+  ```bash
+  docker run --rm --network host -e HOST=127.0.0.1 k8s-log-analyzer --victorialogs http://127.0.0.1:9428
+  ```
+
+- **kubectl** (`--with-kubectl`) : l'image contient kubectl, en version v1.35.2 par défaut (`--build-arg KUBECTL_VERSION=vX.Y.Z` pour en choisir une autre, vide pour ne pas l'installer). Monte un kubeconfig en lecture seule : `-v ~/.kube/config:/kube/config:ro -e KUBECONFIG=/kube/config`. Un kubeconfig qui s'authentifie par un plugin (`exec`, comme `kubelogin` ou `aws`) ne fonctionnera pas tel quel, car le plugin n'est pas dans l'image.
+- **Image** : l'utilisateur n'est pas root et un healthcheck interroge `/api/config`. Le [.dockerignore](.dockerignore) n'envoie au build que `frontend/` et `scripts/`, jamais de bundles ni de kubeconfig.

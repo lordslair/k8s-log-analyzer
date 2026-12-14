@@ -19,6 +19,7 @@ import functools
 import http.server
 import json
 import os
+import signal
 import sys
 import urllib.parse
 
@@ -130,6 +131,8 @@ def main():
         if args.host in ("127.0.0.1", "localhost"):
             print(f"Depuis ton poste : ssh -L {args.port}:127.0.0.1:{args.port} <cette machine>, "
                   f"puis http://localhost:{args.port}")
+        # docker stop envoie SIGTERM : s'arrêter comme sur Ctrl+C (en PID 1, il serait sinon ignoré)
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
