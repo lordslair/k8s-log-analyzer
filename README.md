@@ -77,3 +77,18 @@ python3 frontend/server.py --victorialogs http://127.0.0.1:9428 --with-kubectl
 ```
 
 Un bouton « Depuis VictoriaLogs » apparaît alors dans l'app, pour choisir une fenêtre de temps et des namespaces. Le serveur construit le bundle et l'app l'analyse comme un fichier déposé. `--with-kubectl` ajoute l'état des pods et des nœuds, avec le contexte kubectl courant du serveur (`--kube-context` pour en choisir un autre). Sans cette option, l'app n'affiche que les logs.
+
+#### Analyse des bases de données
+
+```bash
+python3 frontend/server.py --databases
+```
+
+L'onglet Anomalies analyse alors aussi les bases de données présentes dans les logs. Sans le serveur, ajouter `?databases` à l'URL de la page a le même effet.
+
+- **Détection** : le moteur est reconnu au format des lignes de chaque fichier de logs, quel que soit le nom du pod. Moteurs reconnus : Redis, MySQL/MariaDB, MongoDB (format natif ou reconstruit depuis VictoriaLogs) et PostgreSQL. Les logs des clients, comme les jobs de sauvegarde, ne sont pas comptés comme des bases.
+- **Règles par moteur** ([knowledge.js](frontend/static/js/knowledge.js), `DB_KB`) : crash et corruption, disque plein, persistance, mémoire, limites de connexions, réplication, authentification, verrous, requêtes lentes, sondes. Elles s'appliquent à toutes les lignes, y compris au niveau info, puisque MongoDB journalise par exemple ses échecs d'authentification en info. Chaque anomalie liste les valeurs les plus fréquentes (utilisateur, hôte, collection…).
+- **IP publiques** : une anomalie signale les connexions reçues depuis des adresses qui ne sont pas privées.
+- **Inventaire** : une anomalie de niveau info liste les bases détectées, avec leur nombre de lignes et d'erreurs.
+
+Les combiner : `python3 frontend/server.py --databases --victorialogs http://127.0.0.1:9428 --with-kubectl`.

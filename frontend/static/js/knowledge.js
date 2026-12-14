@@ -118,6 +118,146 @@
       action: "Identifier la cible à partir du message et vérifier son état à ce moment-là." },
   ];
 
+  /* ---------- Bases de données (analyse optionnelle, activée par --databases) ----------
+   * DB_ENGINES : reconnaissance du moteur d'après le format des lignes d'un fichier de logs ;
+   *   client : capture l'adresse IP d'un client qui se connecte (contrôle des IP publiques).
+   * DB_KB : règles propres à chaque moteur, testées sur toutes les lignes (y compris info :
+   *   MongoDB journalise par exemple les échecs d'authentification au niveau I).
+   *   key : capture facultative ; ses valeurs les plus fréquentes sont listées dans l'anomalie.
+   *   Les lignes JSON MongoDB existent sous deux formes : native ("attr":{"remote":…})
+   *   et reconstruite depuis VictoriaLogs ("attr.remote": …), d'où les motifs "(?:attr\.)?x": ?".
+   */
+  const DB_ENGINES = [
+    { id: 'redis', label: 'Redis',
+      detect: /^\d+:[MSCX] \d{1,2} [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d\.\d{3} [.\-*#] /,
+      client: /Accepted (\d{1,3}(?:\.\d{1,3}){3}):\d+/ },
+    { id: 'mysql', label: 'MySQL / MariaDB', variant: text => /mariadb/i.test(text) ? 'MariaDB' : 'MySQL',
+      detect: /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?Z? +\d+ \[(?:Note|Warning|ERROR|System)\]/,
+      client: /host: '(\d{1,3}(?:\.\d{1,3}){3})'|Access denied for user '[^']*'@'(\d{1,3}(?:\.\d{1,3}){3})'/ },
+    { id: 'mongodb', label: 'MongoDB',
+      detect: /^\{"t":\{"\$date"|^\{.*"t\.\$date": ?"/,
+      client: /"msg": ?"Connection accepted".*?"(?:attr\.)?remote": ?"(\d{1,3}(?:\.\d{1,3}){3}):\d+"/ },
+    { id: 'postgres', label: 'PostgreSQL',
+      detect: /"logger":"postgres"|^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? \w+ \[\d+\] (?:LOG|ERROR|FATAL|WARNING|STATEMENT):/,
+      client: /connection received: host=(\d{1,3}(?:\.\d{1,3}){3})/ },
+  ];
+
+  const DB_KB = [
+    // ----- Redis -----
+    { db: 'redis', id: 'redis-crash', sev: 'critical', title: 'Redis : crash ou chargement des données impossible',
+      re: /REDIS BUG REPORT|crashed by signal|Guru Meditation|Short read or OOM loading DB|Fatal error loading the DB|Bad file format reading the append only file/i,
+      why: "Redis s'est arrêté brutalement ou n'a pas pu recharger ses données au démarrage.",
+      action: "Lire les lignes qui précèdent le crash, vérifier l'intégrité des fichiers RDB/AOF et la mémoire du pod." },
+    { db: 'redis', id: 'redis-oom', sev: 'high', title: 'Redis : mémoire maximale atteinte (écritures refusées)',
+      re: /OOM command not allowed|used memory > 'maxmemory'/i,
+      why: "Redis a atteint maxmemory et refuse les écritures (politique noeviction ou clés non évictables).",
+      action: "Augmenter maxmemory et la limite du pod, ou choisir une politique d'éviction adaptée (allkeys-lru…)." },
+    { db: 'redis', id: 'redis-persist', sev: 'high', title: 'Redis : échec de la persistance sur disque',
+      re: /MISCONF|Background saving error|Failed opening the (?:temp )?RDB file|Write error (?:saving DB on disk|writing append only file)|Can't save in background|Error writing to the AOF file|Can't open the append-only file/i,
+      why: "Les sauvegardes RDB/AOF échouent : en cas de redémarrage, les dernières écritures seront perdues. Avec MISCONF, Redis refuse aussi les écritures.",
+      action: "Vérifier l'espace et les droits du volume de données, et la mémoire disponible pour le fork." },
+    { db: 'redis', id: 'redis-aof-slow', sev: 'medium', title: 'Redis : disque trop lent pour l\'AOF',
+      re: /Asynchronous AOF fsync is taking too long/i,
+      why: "Le disque n'absorbe pas les fsync de l'AOF : la latence de Redis augmente.",
+      action: "Vérifier les performances du volume (classe de stockage) ou passer appendfsync à everysec." },
+    { db: 'redis', id: 'redis-maxclients', sev: 'high', title: 'Redis : nombre maximal de clients atteint',
+      re: /max number of clients reached/i,
+      why: "Redis refuse les nouvelles connexions : une application ouvre trop de connexions ou ne les referme pas.",
+      action: "Identifier le client qui multiplie les connexions (CLIENT LIST) et vérifier ses pools de connexions." },
+    { db: 'redis', id: 'redis-replication', sev: 'medium', title: 'Redis : réplication interrompue',
+      re: /Connection with master lost|MASTER timeout|Error condition on socket for SYNC|Unable to connect to MASTER|Timeout connecting to the MASTER|Disconnecting timedout replica|Master is currently unable to PSYNC/i,
+      key: /(?:MASTER|master|replica)[^\d]*(\d{1,3}(?:\.\d{1,3}){3}:\d+)/,
+      why: "Le lien entre le primaire et un réplica a été coupé, ce qui déclenche une resynchronisation (complète si le backlog ne suffit pas).",
+      action: "Vérifier la connectivité entre les pods Redis, la taille du repl-backlog et les redémarrages éventuels." },
+    { db: 'redis', id: 'redis-sysconf', sev: 'low', title: 'Redis : réglage système déconseillé',
+      re: /WARNING (?:overcommit_memory|Memory overcommit must be enabled|you have Transparent Huge Pages|The TCP backlog setting)|WARNING.*vm\.overcommit_memory/i,
+      why: "Redis signale un réglage du noyau du nœud défavorable (overcommit, THP, somaxconn) qui peut faire échouer les sauvegardes en arrière-plan.",
+      action: "Ajuster les sysctl du nœud (vm.overcommit_memory=1) si les sauvegardes échouent ; sinon, à garder en tête." },
+
+    // ----- MySQL / MariaDB -----
+    { db: 'mysql', id: 'mysql-crash', sev: 'critical', title: 'MySQL/MariaDB : crash ou corruption',
+      re: /mysqld got signal|mariadbd got signal|Assertion failure|This could be because you hit a bug|Database page corruption|InnoDB: .*[Cc]orrupt|is marked as crashed|Incorrect key file for table/i,
+      why: "Le serveur s'est arrêté brutalement ou a détecté une corruption de données.",
+      action: "Lire les lignes autour du crash, vérifier les tables concernées (CHECK TABLE) et l'état du volume." },
+    { db: 'mysql', id: 'mysql-disk', sev: 'critical', title: 'MySQL/MariaDB : disque plein',
+      re: /Disk (?:is )?full|The table '[^']+' is full|errno: 28|No space left on device/i,
+      why: "Le volume de données est plein : les écritures échouent.",
+      action: "Agrandir le volume ou purger les binlogs et données inutiles." },
+    { db: 'mysql', id: 'mysql-recovery', sev: 'medium', title: 'MySQL/MariaDB : récupération après arrêt brutal',
+      re: /Starting crash recovery|Database was not shutdown normally|Crash recovery finished|Starting recovery for XA/i,
+      why: "Le serveur a redémarré sans arrêt propre (OOMKilled, nœud perdu, kill) et rejoue ses journaux.",
+      action: "Chercher la cause de l'arrêt précédent (redémarrages et OOM du pod, état du nœud)." },
+    { db: 'mysql', id: 'mysql-too-many', sev: 'high', title: 'MySQL/MariaDB : trop de connexions',
+      re: /Too many connections|max_connections|Too many open files/i,
+      why: "Le serveur refuse des connexions : limite atteinte ou fuite de connexions côté application.",
+      action: "Comparer max_connections avec les pools des applications (SHOW PROCESSLIST)." },
+    { db: 'mysql', id: 'mysql-access-denied', sev: 'medium', title: "MySQL/MariaDB : accès refusé",
+      re: /Access denied for user/i,
+      key: /Access denied for user '([^']*)'@'([^']*)'/i,
+      why: "Des connexions sont refusées : mot de passe désynchronisé avec un secret, utilisateur supprimé, ou tentatives non autorisées.",
+      action: "Identifier l'utilisateur et l'hôte, puis l'application correspondante." },
+    { db: 'mysql', id: 'mysql-probe', sev: 'low', title: 'MySQL/MariaDB : connexions fermées sans authentification (sonde probable)',
+      re: /Aborted connection .*user: 'unauthenticated'/i,
+      key: /host: '([^']+)'/i,
+      why: "Un client ouvre une connexion TCP puis la ferme sans s'authentifier. À intervalle régulier et depuis la même adresse, c'est typiquement une sonde (tcpSocket, supervision, scanner de ports).",
+      action: "Identifier le pod derrière l'adresse. Remplacer une sonde TCP par une sonde applicative (healthcheck.sh, mysqladmin ping) supprime ces messages." },
+    { db: 'mysql', id: 'mysql-aborted', sev: 'medium', title: 'MySQL/MariaDB : connexions client interrompues',
+      re: /Aborted connection .*(?:Got an error|Got timeout) (?:reading|writing) communication packets/i,
+      key: /user: '([^']+)' host: '([^']+)'/i,
+      why: "Des connexions authentifiées sont coupées sans fermeture propre : application qui crashe, timeout réseau, ou wait_timeout trop court pour le pool.",
+      action: "Corréler avec les redémarrages et erreurs de l'application cliente, et comparer wait_timeout avec la durée de vie du pool." },
+    { db: 'mysql', id: 'mysql-deadlock', sev: 'medium', title: 'MySQL/MariaDB : verrous (deadlock, attente)',
+      re: /Deadlock found|LATEST DETECTED DEADLOCK|Lock wait timeout exceeded/i,
+      why: "Des transactions se bloquent mutuellement ou attendent trop longtemps un verrou.",
+      action: "Examiner SHOW ENGINE INNODB STATUS et l'ordre d'accès aux tables dans l'application." },
+    { db: 'mysql', id: 'mysql-replication', sev: 'high', title: 'MySQL/MariaDB : réplication ou cluster en erreur',
+      re: /Slave (?:I\/O|SQL)|Replica (?:I\/O|SQL)|Error reading packet from server|WSREP:.*(?:failed|non-primary|Will never receive state)|SST failed|Member .* left the group/i,
+      why: "La réplication (ou le cluster Galera) est cassée ou dégradée : les réplicas ne sont plus à jour.",
+      action: "Vérifier SHOW REPLICA STATUS (ou wsrep_cluster_status) et la connectivité entre les membres." },
+
+    // ----- MongoDB -----
+    { db: 'mongodb', id: 'mongo-fatal', sev: 'critical', title: 'MongoDB : erreur fatale',
+      re: /"s": ?"F"|"level": ?"F"|Fatal assertion|Invariant failure|"msg": ?"(?:Writing fatal message|Got signal)|WT_PANIC/,
+      why: "Le serveur MongoDB s'est arrêté sur une erreur fatale.",
+      action: "Lire le message fatal et les lignes précédentes ; vérifier le volume de données et la mémoire." },
+    { db: 'mongodb', id: 'mongo-wiredtiger', sev: 'high', title: 'MongoDB : erreur du moteur de stockage (WiredTiger)',
+      re: /"msg": ?"WiredTiger error message"|WiredTiger error/,
+      why: "Le moteur de stockage signale une erreur d'accès aux données (disque, corruption, cache).",
+      action: "Vérifier l'espace et les performances du volume, puis l'intégrité (validate) des collections citées." },
+    { db: 'mongodb', id: 'mongo-auth-failed', sev: 'medium', title: "MongoDB : échec d'authentification",
+      re: /"msg": ?"(?:Failed to authenticate|Authentication failed)"/,
+      key: /"(?:attr\.)?user": ?"([^"]*)"/,
+      why: "Des clients n'arrivent pas à s'authentifier : identifiants désynchronisés, mauvaise base d'authentification, ou client qui abandonne la négociation.",
+      action: "Lire attr.error sur les lignes concernées et identifier l'application par attr.client." },
+    { db: 'mongodb', id: 'mongo-authz', sev: 'low', title: 'MongoDB : commandes refusées (droits insuffisants)',
+      re: /"msg": ?"Checking authorization failed"/,
+      key: /not authorized on (\w+) to execute command \{ (\w+): \\?"?([\w.$-]*)/,
+      why: "Un client authentifié exécute des commandes pour lesquelles son rôle n'a pas les droits. C'est souvent un outil de supervision ou d'administration qui sonde des informations (shardIdentity…) : sans impact, mais bruyant.",
+      action: "Identifier le client (même ctx/conn dans les lignes voisines) et lui donner le rôle adapté (clusterMonitor) ou ignorer." },
+    { db: 'mongodb', id: 'mongo-slow', sev: 'low', title: 'MongoDB : requêtes lentes',
+      re: /"msg": ?"Slow query"/,
+      key: /"(?:attr\.)?ns": ?"([^"]+)"/,
+      why: "Des opérations dépassent le seuil slowms (100 ms par défaut).",
+      action: "Examiner les collections listées : index manquants (planSummary COLLSCAN) ou volume de données." },
+    { db: 'mongodb', id: 'mongo-conn-limit', sev: 'high', title: 'MongoDB : limite de connexions atteinte',
+      re: /connection refused because (?:there are )?too many open connections|Too many open files/i,
+      why: "MongoDB refuse de nouvelles connexions.",
+      action: "Vérifier maxIncomingConnections, les ulimits et les pools de connexions des applications." },
+    { db: 'mongodb', id: 'mongo-replset', sev: 'medium', title: 'MongoDB : changement d\'état du replica set',
+      re: /"msg": ?"(?:Replica set state transition|Starting an election|Election succeeded|Stepping down|Heartbeat failed|No primary detected|Member is now in state)/,
+      why: "Le replica set a changé de primaire ou perdu un membre : les clients voient une coupure courte.",
+      action: "Corréler avec les redémarrages des pods MongoDB et la latence réseau entre eux." },
+  ];
+
+  /** Règles de base de données applicables à un moteur, première correspondance retenue. */
+  function matchDB(engine, line) {
+    for (let i = 0; i < DB_KB.length; i++) {
+      const r = DB_KB[i];
+      if (r.db === engine && r.re.test(line)) return r;
+    }
+    return null;
+  }
+
   const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4, noise: 5 };
   const SEV_LABEL = { critical: 'Critique', high: 'Élevée', medium: 'Moyenne', low: 'Faible', info: 'Info', noise: 'Bruit' };
 
@@ -130,5 +270,5 @@
   }
 
   root.LBA = root.LBA || {};
-  Object.assign(root.LBA, { KB, matchKB, SEV_ORDER, SEV_LABEL });
+  Object.assign(root.LBA, { KB, matchKB, DB_ENGINES, DB_KB, matchDB, SEV_ORDER, SEV_LABEL });
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -311,6 +311,32 @@
   const plural = (n, s, p) => n + ' ' + (n > 1 ? (p || s + 's') : s);
   const daysAgo = (from, ref) => Math.floor((ref - from) / 864e5);
 
+  /** Options d'analyse (modifiées par l'interface, par ex. --databases côté serveur). */
+  const options = { databases: false };
+
+  /* ---------------- Bases de données ---------------- */
+  /** Moteur de base de données d'un fichier, reconnu sur un échantillon de ses premières lignes. */
+  function detectDb(f) {
+    const hits = new Map();
+    let sampled = 0;
+    for (let i = 0; i < f.n && sampled < 200; i++, sampled++) {
+      const line = lineText(f, i);
+      for (const e of L.DB_ENGINES) if (e.detect.test(line)) { hits.set(e, (hits.get(e) || 0) + 1); break; }
+    }
+    let best = null, bn = 0;
+    for (const [e, n] of hits) if (n > bn) { best = e; bn = n; }
+    if (!best || bn < Math.min(3, sampled) || bn < sampled * 0.2) return null;
+    const label = best.variant ? best.variant(f.pod + ' ' + f.container + ' ' + f.text.slice(0, 200000)) : best.label;
+    return { id: best.id, label, engine: best };
+  }
+  const isPrivateIp = ip => {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 192 && b === 168) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
+  };
+  const reEscape = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const topKeys = (m, n) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} (${v}×)`).join(', ');
+
   function analyze(bundles) {
     const files = [];
     for (const b of bundles) for (const f of b.files) { f.id = files.length; files.push(f); }
@@ -339,6 +365,48 @@
     const d0 = Math.floor(tMin / DET_MS) * DET_MS;
     const dnb = Math.ceil((tMax - d0) / DET_MS) + 1;
 
+    // Bases de données (option --databases) : moteur reconnu par fichier, puis règles du moteur
+    // appliquées à toutes les lignes (pas seulement warning+) et relevé des IP clientes.
+    const dbFiles = [], dbCov = new Map(), dbHits = new Map(), dbPublic = new Map();
+    if (options.databases) {
+      for (const f of files) {
+        const db = detectDb(f);
+        if (!db) continue;
+        f.db = db;
+        dbFiles.push(f);
+        const cov = new Map();
+        dbCov.set(f.id, cov);
+        for (let i = 0; i < f.n; i++) {
+          const line = lineText(f, i), t = f.T[i];
+          const r = L.matchDB(db.id, line);
+          if (r) {
+            cov.set(i, r);
+            const key = f.bundle.id + '|' + r.id;
+            let h = dbHits.get(key);
+            if (!h) { h = { rule: r, db, bundle: f.bundle, count: 0, files: new Set(), first: Infinity, last: -Infinity, sf: f, si: i, maxL: -1, keys: new Map() }; dbHits.set(key, h); }
+            h.count++; h.files.add(f);
+            if (t < h.first) h.first = t;
+            if (t > h.last) h.last = t;
+            if (f.Lv[i] > h.maxL) { h.maxL = f.Lv[i]; h.sf = f; h.si = i; }
+            const km = r.key && r.key.exec(line);
+            if (km) {
+              const k = km.slice(1).filter(Boolean).join(' ');
+              if (k && (h.keys.size < 1000 || h.keys.has(k))) h.keys.set(k, (h.keys.get(k) || 0) + 1);
+            }
+          }
+          const cm = db.engine.client && db.engine.client.exec(line);
+          const ip = cm && (cm[1] || cm[2]);
+          if (ip && !isPrivateIp(ip)) {
+            let pu = dbPublic.get(f.id);
+            if (!pu) { pu = { f, db, count: 0, ips: new Map(), first: Infinity, last: -Infinity, si: i }; dbPublic.set(f.id, pu); }
+            pu.count++; pu.ips.set(ip, (pu.ips.get(ip) || 0) + 1);
+            if (t < pu.first) pu.first = t;
+            if (t > pu.last) pu.last = t;
+          }
+        }
+      }
+    } else for (const f of files) f.db = null;
+
     // Signatures, base de connaissances, histogrammes par fichier (seules les lignes warning+ sont parcourues)
     const sigMap = new Map();
     const signatures = [];
@@ -349,9 +417,12 @@
       const ser = timeline.series[b.id];
       const comp = f.container;
       const T = f.T, Lv = f.Lv;
+      const cov = dbCov.get(f.id); // lignes déjà couvertes par une règle de base de données
       for (const [i, mt] of f.meta) {
         const t = T[i], l = Lv[i];
-        const isNoise = mt.k && mt.k.sev === 'noise';
+        const dr = cov ? cov.get(i) : null;
+        const rule = dr || mt.k;
+        const isNoise = rule && rule.sev === 'noise';
         if (isFinite(t) && !isNoise) {
           const bi = Math.floor((t - t0) / bucketMs);
           if (bi >= 0 && bi < nb) { if (l >= 3) ser.err[bi]++; else ser.warn[bi]++; }
@@ -362,7 +433,7 @@
             if (di >= 0 && di < dnb) fb[di]++;
           }
         }
-        if (mt.k) {
+        if (mt.k && !dr) {
           const key = b.id + '|' + mt.k.id;
           let h = kbHits.get(key);
           if (!h) { h = { rule: mt.k, bundle: b, count: 0, files: new Set(), first: Infinity, last: -Infinity, sf: f, si: i, maxL: 0 }; kbHits.set(key, h); }
@@ -375,9 +446,10 @@
         const key = b.id + '|' + comp + '|' + mt.sig;
         let sg = sigMap.get(key);
         if (!sg) {
-          sg = { idx: signatures.length, sig: mt.sig, bundle: b, comp, count: 0, maxL: 0, first: Infinity, last: -Infinity, files: new Set(), sf: f, si: i, kb: mt.k };
+          sg = { idx: signatures.length, sig: mt.sig, bundle: b, comp, count: 0, maxL: 0, first: Infinity, last: -Infinity, files: new Set(), sf: f, si: i, kb: rule };
           sigMap.set(key, sg); signatures.push(sg);
         }
+        if (!sg.kb && rule) sg.kb = rule;
         sg.count++; sg.files.add(f);
         if (l > sg.maxL) { sg.maxL = l; sg.sf = f; sg.si = i; }
         if (t < sg.first) sg.first = t;
@@ -501,6 +573,40 @@
         detail: `${plural(h.count, 'occurrence')} dans ${plural(comps.length, 'log')} : ${comps.slice(0, 4).join(', ')}${comps.length > 4 ? '…' : ''}`,
         sample: h.sample, why: r.why, action: r.action,
         filter: { kb: r.id, bundle: h.bundle.id, minLevel: 2 } });
+    }
+
+    /* --- 4 bis. Bases de données (option --databases) --- */
+    if (options.databases) {
+      for (const b of bundles) {
+        const list = dbFiles.filter(f => f.bundle === b);
+        add({ sev: 'info', cat: 'Base de données', bundle: b, source: 'logs',
+          title: list.length ? `Bases de données détectées : ${[...new Set(list.map(f => f.db.label))].join(', ')}` : 'Aucune base de données reconnue dans les logs',
+          detail: list.length
+            ? list.map(f => `${f.db.label} : ${fileLabel(f)} (${plural(f.n, 'ligne')}, ${plural(f.counts[3] + f.counts[4], 'erreur')})`).join(' ; ')
+            : 'Moteurs recherchés : ' + L.DB_ENGINES.map(e => e.label).join(', ') + '.',
+          why: "Analyse des bases de données activée (--databases) : le moteur est reconnu au format des logs, puis ses règles propres sont appliquées à toutes les lignes, y compris au niveau info.",
+          action: '-', filter: list.length ? { files: list.map(f => f.id) } : null });
+      }
+      for (const h of dbHits.values()) {
+        const r = h.rule;
+        const comps = [...h.files].map(fileLabel);
+        const top = topKeys(h.keys, 5);
+        add({ sev: r.sev, cat: 'Base de données', bundle: h.bundle, source: 'logs', kb: r.id,
+          title: r.title, count: h.count, first: h.first, last: h.last,
+          detail: `${plural(h.count, 'occurrence')} dans ${comps.slice(0, 4).join(', ')}${comps.length > 4 ? '…' : ''}` +
+            (top ? `. Valeurs les plus fréquentes : ${top}` : ''),
+          sample: entry(h.sf, h.si), why: r.why, action: r.action,
+          filter: { files: [...h.files].map(f => f.id), q: r.re.source, regex: true } });
+      }
+      for (const pu of dbPublic.values()) {
+        const ips = [...pu.ips.keys()];
+        add({ sev: 'medium', cat: 'Base de données', bundle: pu.f.bundle, source: 'logs',
+          title: `${pu.db.label} : connexions depuis des adresses IP publiques`, count: pu.count, first: pu.first, last: pu.last,
+          detail: `${fileLabel(pu.f)} : ${topKeys(pu.ips, 5)}${ips.length > 5 ? ` (${ips.length} adresses au total)` : ''}`,
+          why: "La base reçoit des connexions depuis des adresses qui ne sont pas privées : elle est peut-être exposée hors du cluster (Service LoadBalancer ou NodePort, hostNetwork, ingress TCP). Il peut aussi s'agir de l'adresse publique d'un nœud du cluster quand le trafic est translaté (SNAT).",
+          action: "Comparer ces adresses avec les IP publiques des nœuds. Si elles sont externes, vérifier le type du Service, les NetworkPolicies et le pare-feu.",
+          sample: entry(pu.f, pu.si), filter: { files: [pu.f.id], q: ips.slice(0, 50).map(reEscape).join('|'), regex: true } });
+      }
     }
 
     /* --- 5. Signatures d'erreurs non reconnues --- */
@@ -636,6 +742,6 @@
     return { bundles, files, timeline, signatures, findings, score, tMin, tMax };
   }
 
-  Object.assign(L, { loadBundle, analyze, parsePodYaml, fileLabel, fmtDate, fmtTime, plural,
+  Object.assign(L, { options, loadBundle, analyze, parsePodYaml, fileLabel, fmtDate, fmtTime, plural,
     entry, lineText, lineRaw, globalOrder, ref, refFile, refIdx });
 })(typeof window !== 'undefined' ? window : globalThis);

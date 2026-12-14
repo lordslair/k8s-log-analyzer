@@ -12,6 +12,7 @@
     trace: 0, debug: 0, dbg: 0, d: 0,
     info: 1, notice: 1, log: 1, statement: 1, detail: 1, hint: 1, i: 1,
     warn: 2, warning: 2, w: 2,
+    d1: 0, d2: 0, d3: 0, d4: 0, d5: 0,
     error: 3, err: 3, e: 3,
     fatal: 4, critical: 4, crit: 4, panic: 4, emer: 4, emerg: 4, alert: 4, f: 4,
   };
@@ -63,9 +64,14 @@
           out.m = r.message || o.msg || '';
           if (r.sql_state_code && out.l >= 2) out.m = '[' + r.sql_state_code + '] ' + out.m;
         } else {
-          out.l = lvl(o.level || o.severity || o.lvl);
-          out.c = o.logger || o.controller || o.component || '';
-          out.m = (o.msg || o.message || '') + (o.error ? ' — ' + o.error : '');
+          // o.s / o.c : format natif MongoDB ("s":"E", "c":"NETWORK")
+          out.l = lvl(o.level || o.severity || o.lvl || (/^(?:[FEWI]|D[1-5])$/.test(o.s) ? o.s : ''));
+          out.c = o.logger || o.controller || o.component || (o.s && typeof o.c === 'string' ? o.c : '') || '';
+          let err = o.error;
+          if (!err && o.attr && o.attr.error) err = o.attr.error;                       // MongoDB natif
+          if (!err) err = o['attr.error.errmsg'] || o['attr.error'];                    // MongoDB via VictoriaLogs
+          if (err && typeof err === 'object') err = err.errmsg || err.message || JSON.stringify(err);
+          out.m = (o.msg || o.message || '') + (err ? ' — ' + err : '');
           // Logs d'accès HTTP en JSON (Caddy, ou lignes reconstruites depuis VictoriaLogs)
           const method = o.method || o['request.method'] || (o.request && o.request.method);
           const st = +o.status;

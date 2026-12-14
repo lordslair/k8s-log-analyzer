@@ -128,8 +128,17 @@
 
   /* ---------------- VictoriaLogs (via server.py --victorialogs) ---------------- */
   const vlDialog = $('#vlDialog');
+  // Analyse des bases de données : --databases côté serveur, ou ?databases dans l'URL
+  const setDatabases = on => {
+    if (!on || L.options.databases) return;
+    L.options.databases = true;
+    if (S.bundles.length) reanalyze();
+  };
+  setDatabases(new URLSearchParams(location.search).has('databases'));
   fetch('api/config').then(r => r.ok ? r.json() : null).then(cfg => {
-    if (!cfg || !cfg.victorialogs) return;
+    if (!cfg) return;
+    setDatabases(!!cfg.databases);
+    if (!cfg.victorialogs) return;
     $('#vlBtn').hidden = false;
     $('#vlHint').hidden = false;
     $('#vlNote').textContent = cfg.kubectl ? "L'état des pods et des nœuds est ajouté via kubectl."

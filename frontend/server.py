@@ -12,7 +12,7 @@ Avec --victorialogs URL, l'app propose aussi de charger les logs directement dep
 VictoriaLogs : le serveur construit alors le bundle (scripts/vlogs_bundle.py) et le
 renvoie au navigateur, qui l'analyse comme un .zip déposé.
 
-Usage : python3 server.py [--host 127.0.0.1] [--port 8080] [--victorialogs URL [--with-kubectl]]
+Usage : python3 server.py [--host 127.0.0.1] [--port 8080] [--databases] [--victorialogs URL [--with-kubectl]]
 """
 import argparse
 import functools
@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 import vlogs_bundle  # noqa: E402
 
 # Renseigné au démarrage à partir des options
+APP = {"databases": False}
 VLOGS = {"url": None, "kubectl": False, "context": None, "fields": None, "limit": vlogs_bundle.DEFAULT_LIMIT,
          "headers": {}}
 
@@ -66,7 +67,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         if url.path == "/api/config":
-            return self._json(200, {"victorialogs": bool(VLOGS["url"]), "kubectl": VLOGS["kubectl"]})
+            return self._json(200, {"victorialogs": bool(VLOGS["url"]), "kubectl": VLOGS["kubectl"],
+                                    "databases": APP["databases"]})
         if url.path == "/api/vlogs/bundle":
             return self._vlogs_bundle(urllib.parse.parse_qs(url.query))
         if url.path.startswith("/api/"):
@@ -100,6 +102,8 @@ def main():
                         help="adresse d'écoute (défaut : 127.0.0.1, accessible uniquement en local / tunnel SSH)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")),
                         help="port d'écoute (défaut : 8080)")
+    parser.add_argument("--databases", action="store_true",
+                        help="analyser aussi les bases de données présentes dans les logs (Redis, MySQL/MariaDB, MongoDB, PostgreSQL)")
     parser.add_argument("--victorialogs", default=os.environ.get("VLOGS_URL"), metavar="URL",
                         help="URL de VictoriaLogs (ex. http://127.0.0.1:9428) : active le chargement direct dans l'app")
     parser.add_argument("--with-kubectl", action="store_true",
@@ -109,12 +113,15 @@ def main():
     parser.add_argument("--vlogs-limit", type=int, default=vlogs_bundle.DEFAULT_LIMIT,
                         help=f"nombre maximal de lignes par chargement (défaut : {vlogs_bundle.DEFAULT_LIMIT})")
     args = parser.parse_args()
+    APP["databases"] = args.databases
     VLOGS.update(url=args.victorialogs, kubectl=args.with_kubectl, context=args.kube_context,
                  fields=args.vlogs_fields, limit=args.vlogs_limit)
 
     handler = functools.partial(Handler, directory=STATIC_DIR)
     with http.server.ThreadingHTTPServer((args.host, args.port), handler) as httpd:
         print(f"K8s Log Analyzer servi sur http://{args.host}:{args.port} (Ctrl+C pour arrêter)")
+        if APP["databases"]:
+            print("Analyse des bases de données activée (Redis, MySQL/MariaDB, MongoDB, PostgreSQL)")
         if VLOGS["url"]:
             print(f"Chargement direct depuis VictoriaLogs : {VLOGS['url']}"
                   + (" (+ état du cluster via kubectl)" if VLOGS["kubectl"] else ""))
