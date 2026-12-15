@@ -1,12 +1,12 @@
-# Runs tests on every push and pull request to master,
-# then builds and pushes the edge Docker images (master pushes only)
+# Runs tests on every push and pull request to main,
+# then builds and pushes the edge Docker images (main pushes only)
 name: Pipeline Tests (ALL)
 
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
   pull_request:
-    branches: [ master ]
+    branches: [ main ]
 
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.13"
 
-      - ame: Set up Python ${{ steps.pyver.outputs.version }} 🐍
+      - name: Set up Node 🟢
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -42,11 +42,12 @@ jobs:
         run: node --test 'tests/js/*.test.mjs'
 
   build-push:
+    needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
-    # Only push images on master pushes, never on pull requests
-    if: github.event_name == 'push'
+    # Only push images on main pushes, never on pull requests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
 
     steps:
     - name: Checkout 🛎️
@@ -74,12 +75,11 @@ jobs:
       uses: docker/build-push-action@v7
       with:
         context: .
-        file: ./${{ matrix.python-app }}/Dockerfile
+        file: ./Dockerfile
         push: true
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
         build-args: |
           GIT_COMMIT=${{ github.sha }}
-        # One cache per app, so matrix jobs don't overwrite each other
-        cache-from: type=gha,scope=${{ matrix.python-app }}
-        cache-to: type=gha,mode=max,scope=${{ matrix.python-app }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
