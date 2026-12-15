@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8s-log-analyzer
+  labels:
+    app.kubernetes.io/name: k8s-log-analyzer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: k8s-log-analyzer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: k8s-log-analyzer
+    spec:
+      automountServiceAccountToken: false   # the app never talks to the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: k8s-log-analyzer
+          image: k8s-log-analyzer
+          args:
+            - --databases
+            # Default URL offered in the app (it can be changed there).
+            # In-cluster VictoriaLogs service: adapt the name, namespace and port.
+            - --victorialogs
+            - http://victorialogs.monitoring.svc.cluster.local:9428
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "8080"
+          readinessProbe:
+            httpGet:
+              path: /api/config
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/config
+              port: http
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              # Bundles are built in memory: a large window (millions of lines) needs more.
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

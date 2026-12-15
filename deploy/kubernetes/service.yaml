@@ -1,0 +1,16 @@
+# ClusterIP only: the app has no authentication, so it is not exposed outside the cluster.
+# To publish it, put an Ingress with authentication in front (e.g. oauth2-proxy or basic auth).
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8s-log-analyzer
+  labels:
+    app.kubernetes.io/name: k8s-log-analyzer
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: k8s-log-analyzer
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

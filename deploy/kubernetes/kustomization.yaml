@@ -1,0 +1,18 @@
+# Example deployment of K8s Log Analyzer.
+# Adapt the namespace, the image and the VictoriaLogs URL (deployment.yaml, networkpolicy.yaml), then:
+#   kubectl apply -k deploy/kubernetes/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: k8s-log-analyzer
+
+resources:
+  - namespace.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+
+images:
+  - name: k8s-log-analyzer
+    newName: docker.io/DOCKER_USERNAME/k8s-log-analyzer   # image published by the CI workflow
+    newTag: edge

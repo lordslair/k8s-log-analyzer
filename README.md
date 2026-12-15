@@ -98,6 +98,23 @@ Or with Compose: `docker compose up -d --build` ([compose.yaml](compose.yaml)). 
 
 - **Image**: it runs as a non-root user, and a healthcheck queries `/api/config`. The [.dockerignore](.dockerignore) only sends `frontend/` and `scripts/` to the build, never bundles or secrets.
 
+### Kubernetes
+
+[deploy/kubernetes/](deploy/kubernetes/) holds an example deployment with Kustomize: namespace, Deployment, Service and NetworkPolicy. Before applying it, adapt:
+- the image in [kustomization.yaml](deploy/kubernetes/kustomization.yaml) (`DOCKER_USERNAME`, published by the CI workflow);
+- the default VictoriaLogs URL in [deployment.yaml](deploy/kubernetes/deployment.yaml);
+- the VictoriaLogs namespace, labels and port in [networkpolicy.yaml](deploy/kubernetes/networkpolicy.yaml).
+
+```bash
+kubectl apply -k deploy/kubernetes/
+kubectl -n k8s-log-analyzer port-forward svc/k8s-log-analyzer 8080:80   # then http://localhost:8080
+```
+
+- **No public exposure**: the app has no authentication, so the Service is `ClusterIP` only. To publish it, put an Ingress with authentication in front (oauth2-proxy, basic auth…).
+- **Restricted egress**: the server queries whatever VictoriaLogs URL is entered in the app. The NetworkPolicy only lets it reach DNS and VictoriaLogs, so it can't be used to reach other services in the cluster. This requires a CNI that enforces NetworkPolicies (Cilium, Calico…).
+- **Hardened pod**: non-root user, read-only root filesystem, all capabilities dropped, no service account token, `restricted` Pod Security level on the namespace.
+- **Memory**: bundles are built in memory. The 1 GiB limit covers windows of a few hundred thousand lines; raise it for larger windows.
+
 ### Tests and continuous integration
 
 ```bash
