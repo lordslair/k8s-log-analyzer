@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """Construit un log bundle K8s Log Analyzer à partir de VictoriaLogs.
 
-Produit le même .zip que collect-bundle.sh :
+Produit le .zip analysé par l'app :
     <bundle>/manifest.json
-    <bundle>/<namespace>/<pod>/<conteneur>.log   (lignes "<horodatage RFC3339> <message>", triées)
-    <bundle>/<namespace>/<pod>/pod.yaml          (si kubectl est utilisé)
+    <bundle>/<namespace>/<pod>/<conteneur>.log            (lignes "<horodatage RFC3339> <message>", triées)
+    <bundle>/<namespace>/<pod>/<conteneur>.previous.log   (instances précédentes du conteneur)
 
-Les logs viennent de VictoriaLogs (API LogsQL, un seul appel). L'état du cluster
-(phase des pods, redémarrages, nœuds) vient de kubectl, en deux appels, s'il est
-disponible ; sans kubectl le bundle ne contient que les logs.
+Les logs viennent de VictoriaLogs (API LogsQL). Le nœud de chaque pod et les redémarrages
+sont déduits des métadonnées des logs.
 
-Bibliothèque standard uniquement. Utilisé par collect-bundle.sh (option -V) et par
-frontend/server.py (option --victorialogs).
+Bibliothèque standard uniquement. Utilisé seul ou par frontend/server.py.
 
 Usage : python3 vlogs_bundle.py --url http://127.0.0.1:9428 --since 15m [-n NS]... [-o bundle.zip]
 """
@@ -20,8 +18,6 @@ import datetime as dt
 import io
 import json
 import re
-import shutil
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -35,7 +31,7 @@ FIELD_CANDIDATES = {
     "pod": ["k8s.pod.name", "kubernetes.pod_name", "kubernetes_pod_name", "pod"],
     "container": ["k8s.container.name", "kubernetes.container_name", "kubernetes_container_name", "container"],
 }
-# Métadonnées facultatives, utilisées quand kubectl n'est pas disponible :
+# Métadonnées facultatives :
 #   node     : nœud du pod
 #   instance : identifiant de l'instance du conteneur (change à chaque redémarrage),
 #              ou compteur de redémarrages (k8s.container.restart_count, OpenTelemetry)
@@ -202,72 +198,9 @@ def detect_fields(vl, since, forced=None):
     return {**fields, **meta}
 
 
-# ---------------- kubectl (facultatif) ----------------
-def kubectl_json(args, context, log):
-    cmd = ["kubectl"] + (["--context", context] if context else []) + args + ["-o", "json"]
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        log(f"Avertissement : {' '.join(cmd)} a échoué ({e})")
-        return None
-    if p.returncode:
-        log(f"Avertissement : {' '.join(cmd)} : {p.stderr.strip().splitlines()[-1] if p.stderr.strip() else 'échec'}")
-        return None
-    return json.loads(p.stdout)
-
-
-def current_context(context):
-    if context:
-        return context
-    try:
-        p = subprocess.run(["kubectl", "config", "current-context"], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else ""
-    except OSError:
-        return ""
-
-
-def pod_yaml(pod):
-    """pod.yaml réduit à ce que l'app lit (statuts des conteneurs), en YAML valide."""
-    y = lambda v: json.dumps(v, ensure_ascii=False)
-    md, spec, st = pod.get("metadata", {}), pod.get("spec", {}), pod.get("status", {})
-    out = ["apiVersion: v1", "kind: Pod", "metadata:", f"  name: {y(md.get('name', ''))}",
-           f"  namespace: {y(md.get('namespace', ''))}", "spec:", f"  nodeName: {y(spec.get('nodeName', ''))}",
-           "status:", f"  phase: {y(st.get('phase', ''))}"]
-    if st.get("startTime"):
-        out.append(f"  startTime: {y(st['startTime'])}")
-    for key in ("initContainerStatuses", "containerStatuses"):
-        statuses = st.get(key) or []
-        if not statuses:
-            continue
-        out.append(f"  {key}:")
-        for c in statuses:
-            out += [f"  - name: {y(c.get('name', ''))}", f"    image: {y(c.get('image', ''))}",
-                    f"    ready: {'true' if c.get('ready') else 'false'}",
-                    f"    restartCount: {int(c.get('restartCount') or 0)}"]
-            for sk in ("state", "lastState"):
-                states = c.get(sk) or {}
-                if not states:
-                    continue
-                out.append(f"    {sk}:")
-                for name, detail in states.items():
-                    out.append(f"      {name}:")
-                    for k in ("reason", "message", "exitCode", "startedAt", "finishedAt"):
-                        if k in (detail or {}):
-                            v = detail[k]
-                            out.append(f"        {k}: {v if isinstance(v, int) else y(v)}")
-    return "\n".join(out) + "\n"
-
-
-def node_entry(n):
-    st = n.get("status", {})
-    return {"name": n.get("metadata", {}).get("name", ""),
-            "k3s_version": st.get("nodeInfo", {}).get("kubeletVersion", ""),
-            "conditions": [{"type": c.get("type"), "status": c.get("status")} for c in st.get("conditions", [])]}
-
-
 # ---------------- Construction du bundle ----------------
-def build_bundle(url, since="1h", namespaces=(), fields=None, limit=DEFAULT_LIMIT, use_kubectl=True,
-                 context=None, cluster=None, headers=None, log=None):
+def build_bundle(url, since="1h", namespaces=(), fields=None, limit=DEFAULT_LIMIT, cluster=None,
+                 headers=None, log=None):
     """Renvoie (nom_de_fichier, octets_du_zip, résumé)."""
     log = log or (lambda msg: print(msg, file=sys.stderr))
     since_seconds = parse_duration(since)
@@ -302,44 +235,15 @@ def build_bundle(url, since="1h", namespaces=(), fields=None, limit=DEFAULT_LIMI
     log(f"{count} lignes reçues de VictoriaLogs pour {len(groups)} conteneurs"
         + (f" — limite de {limit} lignes atteinte, la fenêtre est tronquée" if truncated else ""))
 
-    pods_json, nodes_json, ctx = None, None, ""
-    if use_kubectl and shutil.which("kubectl"):
-        ctx = current_context(context)
-        if namespaces:
-            items = []
-            for ns in namespaces:
-                r = kubectl_json(["get", "pods", "-n", ns], context, log)
-                items += (r or {}).get("items", [])
-            pods_json = items
-        else:
-            pods_json = (kubectl_json(["get", "pods", "-A"], context, log) or {}).get("items")
-        nodes_json = (kubectl_json(["get", "nodes"], context, log) or {}).get("items")
-    elif use_kubectl:
-        log("kubectl introuvable : l'état des pods et des nœuds sera déduit des métadonnées des logs")
-    with_kubectl = pods_json is not None
-    if not with_kubectl:
-        log("Sans kubectl : nœuds et redémarrages déduits des métadonnées des logs "
-            f"(nœud : {nodef or 'champ absent'}, instance du conteneur : {instf or 'champ absent'})")
+    log("Nœuds et redémarrages déduits des métadonnées des logs "
+        f"(nœud : {nodef or 'champ absent'}, instance du conteneur : {instf or 'champ absent'})")
 
     now = dt.datetime.now(dt.timezone.utc)
-    cluster = cluster or ctx or urllib.parse.urlparse(url).hostname or "victorialogs"
+    cluster = cluster or urllib.parse.urlparse(url).hostname or "victorialogs"
     top = f"logs-bundle-{safe_part(cluster, 'cluster')}-{now:%Y%m%d-%H%M}"
     buf = io.BytesIO()
     files, pods = [], {}
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in pods_json or []:
-            md = p.get("metadata", {})
-            ns, name = md.get("namespace", ""), md.get("name", "")
-            if not ns or not name:
-                continue
-            path = f"{safe_part(ns, 'ns')}/{safe_part(name, 'pod')}/pod.yaml"
-            z.writestr(f"{top}/{path}", pod_yaml(p))
-            files.append(path)
-            st = p.get("status", {})
-            restarts = {c.get("name"): int(c.get("restartCount") or 0)
-                        for c in (st.get("initContainerStatuses") or []) + (st.get("containerStatuses") or [])}
-            pods[(ns, name)] = {"namespace": ns, "name": name, "node": p.get("spec", {}).get("nodeName", ""),
-                                "phase": st.get("phase", ""), "restarts": restarts, "errors": {}}
         for (ns, pod, container), instances in sorted(groups.items()):
             # Instances du conteneur dans l'ordre chronologique (ou du compteur de redémarrages) :
             # la dernière va dans <conteneur>.log, les précédentes dans <conteneur>.previous.log.
@@ -354,28 +258,21 @@ def build_bundle(url, since="1h", namespaces=(), fields=None, limit=DEFAULT_LIMI
                 if lines:
                     z.writestr(f"{top}/{path}", "".join(f"{ts} {line}\n" for ts, line in lines))
                     files.append(path)
-            entry = pods.get((ns, pod))
-            if entry is None:   # pod inconnu de kubectl : état déduit des métadonnées des logs
-                entry = pods[(ns, pod)] = {"namespace": ns, "name": pod, "node": pod_nodes.get((ns, pod), ""),
-                                           "phase": "", "restarts": {}, "errors": {},
-                                           "restarts_scope": "window", "last_restart": {}}
-            if entry.get("restarts_scope") == "window" and len(order) > 1:
+            entry = pods.setdefault((ns, pod), {"namespace": ns, "name": pod, "node": pod_nodes.get((ns, pod), ""),
+                                                "restarts": {}, "last_restart": {}})
+            if len(order) > 1:
                 last = order[-1]
                 if instf and "restart_count" in instf and last.isdigit():
                     entry["restarts"][container] = int(last)          # compteur exact (OpenTelemetry)
                 else:
                     entry["restarts"][container] = len(order) - 1     # instances vues dans la fenêtre
                 entry["last_restart"][container] = current[0][0]
-        nodes_list = [node_entry(n) for n in nodes_json or []]
-        if not with_kubectl:
-            nodes_list = [{"name": n, "conditions": []} for n in sorted(set(pod_nodes.values()))]
         manifest = {
             "cluster": cluster, "source": "victorialogs",
             "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "since_seconds": since_seconds, "hours": max(1, -(-since_seconds // 3600)),
             "truncated": truncated,
-            "cluster_state": "kubectl" if with_kubectl else "logs",
-            "nodes": nodes_list,
+            "nodes": [{"name": n} for n in sorted(set(pod_nodes.values()))],
             "pods": list(pods.values()),
             "files": [{"name": p} for p in files],
         }
@@ -389,18 +286,16 @@ def main():
     ap.add_argument("--url", required=True, help="URL de VictoriaLogs (ex. http://127.0.0.1:9428)")
     ap.add_argument("-s", "--since", default="1h", help="fenêtre de logs : 5m, 1h, 24h, 2d… (défaut : 1h)")
     ap.add_argument("-n", "--namespace", action="append", default=[], help="namespace à collecter (répétable)")
-    ap.add_argument("-c", "--context", help="contexte kubeconfig pour l'état du cluster")
+    ap.add_argument("-c", "--cluster", help="nom du cluster, affiché dans l'app (défaut : hôte de VictoriaLogs)")
     ap.add_argument("-o", "--output", help="archive à produire (défaut : logs-bundle-<cluster>-<date>.zip)")
     ap.add_argument("--fields", help="noms des champs namespace,pod,conteneur (défaut : détection automatique)")
     ap.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help=f"nombre maximal de lignes (défaut : {DEFAULT_LIMIT})")
-    ap.add_argument("--no-kubectl", action="store_true", help="ne pas interroger le cluster (logs seulement)")
     ap.add_argument("--account-id", help="AccountID VictoriaLogs (multi-tenant)")
     ap.add_argument("--project-id", help="ProjectID VictoriaLogs (multi-tenant)")
     a = ap.parse_args()
     headers = {k: v for k, v in (("AccountID", a.account_id), ("ProjectID", a.project_id)) if v}
     try:
-        name, data, s = build_bundle(a.url, a.since, a.namespace, a.fields, a.limit, not a.no_kubectl,
-                                     a.context, headers=headers)
+        name, data, s = build_bundle(a.url, a.since, a.namespace, a.fields, a.limit, a.cluster, headers=headers)
     except BundleError as e:
         print(f"Erreur : {e}", file=sys.stderr)
         sys.exit(1)

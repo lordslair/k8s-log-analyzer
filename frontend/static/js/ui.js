@@ -144,8 +144,7 @@
     $('#vlUrl').value = saved || cfg.victorialogs_url || 'http://127.0.0.1:9428';
     $('#vlBtn').hidden = false;
     $('#vlHint').hidden = false;
-    $('#vlNote').textContent = cfg.kubectl ? "L'état des pods et des nœuds est ajouté via kubectl."
-      : "Sans kubectl : nœuds et redémarrages sont déduits des logs ; la phase des pods, les OOMKilled et l'état des nœuds ne sont pas disponibles.";
+    $('#vlNote').textContent = "Le nœud de chaque pod et les redémarrages sont déduits des métadonnées des logs.";
   }).catch(() => {});
   $('#vlBtn').onclick = $('#vlLink').onclick = () => vlDialog.showModal();
   $('#vlCancel').onclick = () => vlDialog.close();
@@ -244,8 +243,8 @@
     let noiseErr = 0;
     for (const f of files) if (f.noise) for (const [i, mt] of f.meta) if (mt.k && mt.k.sev === 'noise' && f.Lv[i] >= 3) noiseErr++;
     const restarts = pods.reduce((s, p) => s + Object.values(p.restarts || {}).reduce((a, b) => a + b, 0), 0);
-    const unhealthy = pods.filter(p => p.phase && !/^(Running|Succeeded)$/.test(p.phase)).length;
-    return { files: files.length, lines, err: err - noiseErr, warn: warn - (noise - noiseErr), noise, restarts, pods: pods.length, unhealthy };
+    const restartedPods = pods.filter(p => Object.values(p.restarts || {}).some(n => n > 0)).length;
+    return { files: files.length, lines, err: err - noiseErr, warn: warn - (noise - noiseErr), noise, restarts, pods: pods.length, restartedPods };
   }
 
   function healthState(score) {
@@ -294,8 +293,8 @@
       }).join('')}</div>
 
       <div class="kpis section">
-        <div class="kpi ${st.unhealthy ? 'alert' : ''}"><div class="k">Pods non sains</div><div class="v">${st.unhealthy}</div><div class="s">sur ${st.pods} pods</div></div>
-        <div class="kpi"><div class="k">Redémarrages de conteneurs</div><div class="v">${num(st.restarts)}</div><div class="s">cumulés (manifest)</div></div>
+        <div class="kpi ${st.restartedPods ? 'alert' : ''}"><div class="k">Pods redémarrés</div><div class="v">${st.restartedPods}</div><div class="s">sur ${st.pods} pods</div></div>
+        <div class="kpi"><div class="k">Redémarrages de conteneurs</div><div class="v">${num(st.restarts)}</div><div class="s">dans la fenêtre</div></div>
         <div class="kpi ${st.err ? 'alert' : ''}"><div class="k">Lignes en erreur</div><div class="v">${num(st.err)}</div><div class="s">hors bruit connu</div></div>
         <div class="kpi"><div class="k">Warnings</div><div class="v">${num(st.warn)}</div><div class="s">${num(st.noise)} lignes de bruit masquées</div></div>
         <div class="kpi"><div class="k">Lignes analysées</div><div class="v">${num(st.lines)}</div><div class="s">${st.files} fichiers de log</div></div>
@@ -312,11 +311,9 @@
           <div class="section-head"><h2>Erreurs et warnings dans le temps</h2><a data-go="timeline">Chronologie détaillée</a></div>
           <div id="ovChart"></div>
           <h2 class="section">Nœuds</h2>
-          <table class="data"><thead><tr><th>Nœud</th><th>Version</th><th>Conditions</th><th class="num">Pods</th></tr></thead><tbody>
-          ${[...nodes.values()].map(n => `<tr><td class="mono">${esc(n.name)}</td><td class="mono dim">${esc(n.k3s_version || '')}</td>
-            <td>${(n.conditions || []).map(c => { const bad = c.type === 'Ready' ? c.status !== 'True' : c.status === 'True';
-              return `<span class="pill ${bad ? 'bad' : 'ok'}" title="${esc(c.type)}=${esc(c.status)}">${bad ? '✕' : '✓'} ${esc(c.type)}</span>`; }).join(' ')}</td>
-            <td class="num">${podsByNode.get(n.name) || 0}</td></tr>`).join('') || '<tr><td colspan="4" class="dim">Aucune information de nœud dans le manifest</td></tr>'}
+          <table class="data"><thead><tr><th>Nœud</th><th class="num">Pods</th></tr></thead><tbody>
+          ${[...nodes.values()].map(n => `<tr><td class="mono">${esc(n.name)}</td>
+            <td class="num">${podsByNode.get(n.name) || 0}</td></tr>`).join('') || '<tr><td colspan="2" class="dim">Aucune information de nœud dans le manifest</td></tr>'}
           </tbody></table>
         </div>
       </div>`;
@@ -589,29 +586,29 @@
       let err = 0, warn = 0, lines = 0, noise = 0;
       for (const f of p.files) { err += f.counts[3] + f.counts[4]; warn += f.counts[2]; lines += f.n; noise += f.noise; }
       const restarts = Object.values(p.restarts || {}).reduce((a, c) => a + c, 0);
-      const issue = (p.phase && !/^(Running|Succeeded)$/.test(p.phase)) || restarts > 0 || err > 0 || Object.keys(p.errors || {}).length > 0;
+      const issue = restarts > 0 || err > 0;
       rows.push({ p, b, err, warn: Math.max(0, warn - noise), lines, restarts, issue });
     }
-    const keyF = { ns: r => r.p.ns, pod: r => r.p.name, node: r => r.p.node, phase: r => r.p.phase, restarts: r => r.restarts, err: r => r.err, warn: r => r.warn, lines: r => r.lines };
+    const keyF = { ns: r => r.p.ns, pod: r => r.p.name, node: r => r.p.node, restarts: r => r.restarts, err: r => r.err, warn: r => r.warn, lines: r => r.lines };
     const q = P.q.toLowerCase();
     const list = rows.filter(r => (P.bundle === 'all' || r.b.id === P.bundle) && (!P.onlyIssues || r.issue) &&
-      (!q || (r.p.ns + '/' + r.p.name + ' ' + r.p.node + ' ' + r.p.phase).toLowerCase().includes(q)))
+      (!q || (r.p.ns + '/' + r.p.name + ' ' + r.p.node).toLowerCase().includes(q)))
       .sort((a, b) => { const ka = keyF[P.sort](a), kb = keyF[P.sort](b); return (ka > kb ? 1 : ka < kb ? -1 : 0) * P.dir || b.err - a.err; });
     const th = (k, label, cls = '') => `<th class="${cls}" data-sort="${k}">${label}${P.sort === k ? (P.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
     el.innerHTML = `
       <div class="toolbar">
         <select id="pBundle"><option value="all">Tous les bundles</option>${m.bundles.map(b => `<option value="${b.id}" ${P.bundle === b.id ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}</select>
-        <input id="pQ" type="search" placeholder="Filtrer (namespace, pod, nœud, phase)…" value="${esc(P.q)}">
+        <input id="pQ" type="search" placeholder="Filtrer (namespace, pod, nœud)…" value="${esc(P.q)}">
         <label class="check"><input type="checkbox" id="pIssues" ${P.onlyIssues ? 'checked' : ''}> Uniquement les pods à problème</label>
         <span class="spacer"></span><span class="dim">${list.length} pod(s)</span>
       </div>
-      <div class="table-wrap"><table class="data"><thead><tr><th></th>${th('ns', 'Namespace')}${th('pod', 'Pod')}${th('node', 'Nœud')}${th('phase', 'Phase')}
+      <div class="table-wrap"><table class="data"><thead><tr><th></th>${th('ns', 'Namespace')}${th('pod', 'Pod')}${th('node', 'Nœud')}
         ${th('restarts', 'Redém.', 'num')}${th('err', 'Erreurs', 'num')}${th('warn', 'Warnings', 'num')}${th('lines', 'Lignes', 'num')}</tr></thead>
         <tbody>${list.map(r => podRow(r)).join('')}</tbody></table></div>`;
     $('#pBundle').onchange = e => { P.bundle = e.target.value; renderPods(); };
     $('#pQ').oninput = debounce(e => { P.q = e.target.value; renderPods(); $('#pQ').focus(); const v = $('#pQ').value; $('#pQ').setSelectionRange(v.length, v.length); }, 200);
     $('#pIssues').onchange = e => { P.onlyIssues = e.target.checked; renderPods(); };
-    $$('th[data-sort]', el).forEach(h => h.onclick = () => { const k = h.dataset.sort; if (P.sort === k) P.dir = -P.dir; else { P.sort = k; P.dir = ['ns', 'pod', 'node', 'phase'].includes(k) ? 1 : -1; } renderPods(); });
+    $$('th[data-sort]', el).forEach(h => h.onclick = () => { const k = h.dataset.sort; if (P.sort === k) P.dir = -P.dir; else { P.sort = k; P.dir = ['ns', 'pod', 'node'].includes(k) ? 1 : -1; } renderPods(); });
     $$('tr[data-pod]', el).forEach(tr => tr.onclick = () => { const k = tr.dataset.pod; P.open.has(k) ? P.open.delete(k) : P.open.add(k); renderPods(); });
     $$('[data-file]', el).forEach(a => a.onclick = e => { e.stopPropagation(); const f = m.files[+a.dataset.file]; openLogs({ files: [f.id] }, L.fileLabel(f)); });
     $$('[data-podlogs]', el).forEach(a => a.onclick = e => { e.stopPropagation(); const [bid, key] = a.dataset.podlogs.split('|'); openLogs({ pod: key, bundle: bid }, key); });
@@ -619,21 +616,17 @@
 
   function podRow(r) {
     const p = r.p, key = r.b.id + '|' + p.key, open = S.pods.open.has(key);
-    const phaseCls = /^(Running|Succeeded)$/.test(p.phase) ? 'ok' : p.phase ? 'bad' : '';
     let html = `<tr class="clickable" data-pod="${esc(key)}"><td>${bundleTag(r.b)}</td><td class="mono">${esc(p.ns)}</td><td class="mono">${esc(p.name)}</td>
-      <td class="mono dim">${esc(p.node)}</td><td>${p.phase ? `<span class="pill ${phaseCls}">${esc(p.phase)}</span>` : ''}</td>
+      <td class="mono dim">${esc(p.node)}</td>
       <td class="num ${r.restarts ? 'n-warn' : 'zero'}">${r.restarts}</td><td class="num ${r.err ? 'n-err' : 'zero'}">${num(r.err)}</td>
       <td class="num ${r.warn ? 'n-warn' : 'zero'}">${num(r.warn)}</td><td class="num dim">${num(r.lines)}</td></tr>`;
     if (open) {
-      const cs = p.containers.length ? p.containers : Object.keys(p.restarts).map(n => ({ name: n, restartCount: p.restarts[n] }));
-      html += `<tr class="sub"><td></td><td colspan="8">
-        <table class="data"><thead><tr><th>Conteneur</th><th>État</th><th class="num">Redém.</th><th>Dernière terminaison</th><th>Image</th></tr></thead><tbody>
-        ${cs.map(c => `<tr><td class="mono">${esc(c.name)}${c.init ? ' <span class="dim">(init)</span>' : ''}</td>
-          <td>${esc(c.state || '')}${c.reason ? ` <span class="pill ${/Completed/.test(c.reason) ? 'ok' : 'bad'}">${esc(c.reason)}</span>` : ''}${c.message ? `<div class="dim" style="max-width:520px">${esc(c.message)}</div>` : ''}${p.errors && p.errors[c.name] ? `<div class="n-warn">${esc(p.errors[c.name])}</div>` : ''}</td>
-          <td class="num">${c.restartCount || 0}</td>
-          <td>${c.lastReason ? `${esc(c.lastReason)}${c.lastExit != null ? ' (exit ' + c.lastExit + ')' : ''}<div class="dim">${esc(c.lastFinished || '')}</div>` : '<span class="dim">—</span>'}</td>
-          <td class="mono dim">${esc(c.image || '')}</td></tr>`).join('')}
-        </tbody></table>
+      const cs = Object.keys(p.restarts);
+      html += `<tr class="sub"><td></td><td colspan="7">
+        ${cs.length ? `<table class="data"><thead><tr><th>Conteneur</th><th class="num">Redém.</th><th>Dernière instance démarrée</th></tr></thead><tbody>
+        ${cs.map(c => `<tr><td class="mono">${esc(c)}</td><td class="num">${p.restarts[c] || 0}</td>
+          <td class="mono dim">${esc(p.lastRestart[c] || '—')}</td></tr>`).join('')}
+        </tbody></table>` : ''}
         <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
           ${p.files.length > 1 ? `<button class="btn small primary" data-podlogs="${esc(r.b.id + '|' + p.key)}">Tous les logs du pod (vue fusionnée)</button>` : ''}
           ${p.files.map(f => `<button class="btn small" data-file="${f.id}" ${f.n ? '' : 'disabled'}>${esc(f.container)}${f.previous ? ' (previous)' : ''} · ${num(f.n)} l.${f.counts[3] + f.counts[4] ? ` · <span class="n-err">${num(f.counts[3] + f.counts[4])} err.</span>` : ''}</button>`).join('')}
@@ -1073,14 +1066,11 @@
     lines.push('## Bundles analysés', '');
     lines.push('| Bundle | Fichier | Généré le | Fenêtre | Score |', '|---|---|---|---|---|');
     for (const b of m.bundles) lines.push(`| ${b.label} | ${b.fileName} | ${isFinite(b.generatedAt) ? fmtTs(b.generatedAt, true) + ' UTC' : '?'} | ${b.hours ? b.hours + ' h' : '?'} | ${b.score}/100 (${healthState(b.score).label}) |`);
-    lines.push('', `**Santé globale : ${m.score}/100 (${healthState(m.score).label})** — ${st.unhealthy} pod(s) non sain(s) sur ${st.pods}, ${num(st.restarts)} redémarrage(s), ${num(st.err)} ligne(s) en erreur, ${num(st.warn)} warning(s) (hors bruit connu), ${num(st.lines)} lignes analysées.`, '');
+    lines.push('', `**Santé globale : ${m.score}/100 (${healthState(m.score).label})** — ${st.restartedPods} pod(s) redémarré(s) sur ${st.pods}, ${num(st.restarts)} redémarrage(s), ${num(st.err)} ligne(s) en erreur, ${num(st.warn)} warning(s) (hors bruit connu), ${num(st.lines)} lignes analysées.`, '');
     const nodes = new Map(); for (const b of m.bundles) for (const n of b.nodes) nodes.set(n.name, n);
     if (nodes.size) {
       lines.push('## Nœuds', '');
-      for (const n of nodes.values()) {
-        const bad = (n.conditions || []).filter(c => c.type === 'Ready' ? c.status !== 'True' : c.status === 'True');
-        lines.push(`- **${n.name}** (${n.k3s_version || '?'}) : ${bad.length ? bad.map(c => c.type + '=' + c.status).join(', ') : 'OK'}`);
-      }
+      for (const n of nodes.values()) lines.push(`- **${n.name}**`);
       lines.push('');
     }
     lines.push('## Anomalies', '');

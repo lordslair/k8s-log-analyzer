@@ -15,8 +15,3 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
-    # Pour --with-kubectl : monter un kubeconfig en lecture seule
-    # environment:
-    #   KUBECONFIG: /kube/config
-    # volumes:
-    #   - ${KUBECONFIG_FILE:-~/.kube/config}:/kube/config:ro

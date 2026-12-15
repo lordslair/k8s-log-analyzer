@@ -1,5 +1,5 @@
 # Seuls frontend/ et scripts/ sont utiles à l'image.
-# Surtout : ne jamais embarquer de log bundles clients ni de kubeconfig.
+# Surtout : ne jamais embarquer de log bundles clients ni de secrets.
 *
 !frontend/
 !scripts/
@@ -10,4 +10,3 @@
 **/*.tar.gz
 **/*.tgz
 **/.env
-**/kubeconfig*

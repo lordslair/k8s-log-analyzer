@@ -82,7 +82,7 @@
     { id: 'metrics-scrape', sev: 'medium', cat: 'Kubernetes',
       title: "metrics-server : échec de collecte sur un nœud",
       re: /Failed to scrape node/i,
-      why: "metrics-server n'arrive pas à joindre le kubelet d'un nœud (kubectl top et HPA impactés).",
+      why: "metrics-server n'arrive pas à joindre le kubelet d'un nœud (métriques de ressources et HPA impactés).",
       action: "Vérifier la connectivité réseau vers le nœud concerné (Cilium) et le kubelet sur le port 10250." },
     { id: 'cilium-errors', sev: 'medium', cat: 'Réseau',
       title: 'Cilium : erreur de datapath ou d\'endpoint',

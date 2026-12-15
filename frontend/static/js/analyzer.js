@@ -6,78 +6,6 @@
   const RE_TB_FRAME = /^(Traceback \(most recent call last\)|\s|File "|raise |During handling of the above|The above exception|\^+\s*$|$)/;
   let bundleSeq = 0;
 
-  /* ---------------- pod.yaml : extraction ciblée des statuts de conteneurs ---------------- */
-  function unquote(v) {
-    v = v.trim();
-    if (v.length >= 2 && v[0] === "'" && v[v.length - 1] === "'") return v.slice(1, -1).replace(/''/g, "'");
-    if (v.length >= 2 && v[0] === '"' && v[v.length - 1] === '"') {
-      try { return JSON.parse(v); } catch (e) { return v.slice(1, -1); }
-    }
-    return v;
-  }
-
-  function parsePodYaml(text) {
-    const lines = text.split('\n');
-    const res = { containers: [], phase: '', startTime: '', nodeName: '' };
-    let section = null, sectionIndent = -1, itemIndent = -1, cur = null;
-    const stack = [];
-    for (let i = 0; i < lines.length; i++) {
-      let line = lines[i];
-      if (!line.trim()) continue;
-      const indent = line.search(/\S/);
-      let m;
-      if ((m = /^ {2}(phase|startTime|nodeName): (.*)$/.exec(line))) res[m[1]] = unquote(m[2]);
-      if ((m = /^(\s*)(containerStatuses|initContainerStatuses):\s*$/.exec(line))) {
-        section = m[2]; sectionIndent = m[1].length; itemIndent = -1; cur = null; continue;
-      }
-      if (!section) continue;
-      const t = line.slice(indent);
-      const isItem = t.startsWith('- ');
-      // Sortie de section : clé au même niveau (ou moins) que la section, hors item de liste
-      if (indent < sectionIndent || (indent === sectionIndent && !isItem)) { section = null; cur = null; continue; }
-      if (isItem && (itemIndent === -1 || indent === itemIndent)) {
-        itemIndent = indent;
-        cur = { init: section === 'initContainerStatuses', name: '', state: '', reason: '', message: '', exitCode: null,
-          lastReason: '', lastExit: null, lastFinished: '', restartCount: 0, image: '', ready: null };
-        res.containers.push(cur);
-        stack.length = 0;
-        line = ' '.repeat(indent + 2) + t.slice(2);
-      }
-      if (!cur) continue;
-      const ind = line.search(/\S/);
-      const kv = /^(\s*)([\w-]+):(?: (.*))?$/.exec(line);
-      if (!kv) continue;
-      while (stack.length && stack[stack.length - 1].indent >= ind) stack.pop();
-      const key = kv[2];
-      let val = kv[3] === undefined ? '' : kv[3];
-      const vt = val.trim();
-      if ((vt.startsWith("'") && (vt.length === 1 || !vt.endsWith("'"))) ) {
-        while (i + 1 < lines.length) { i++; const n = lines[i].trim(); val += ' ' + n; if (n.endsWith("'") && !n.endsWith("''")) break; }
-      } else if (vt.startsWith('"') && (vt.length === 1 || !/[^\\]"$/.test(vt))) {
-        while (i + 1 < lines.length) { i++; const n = lines[i].trim(); val += ' ' + n; if (/[^\\]"$/.test(n)) break; }
-      }
-      val = unquote(val);
-      const path = stack.map(s => s.key).concat(key).join('.');
-      if (vt === '') stack.push({ indent: ind, key });
-      switch (path) {
-        case 'name': cur.name = val; break;
-        case 'image': cur.image = val; break;
-        case 'restartCount': cur.restartCount = +val || 0; break;
-        case 'ready': cur.ready = val === 'true'; break;
-        case 'state.waiting': cur.state = 'waiting'; break;
-        case 'state.running': cur.state = 'running'; break;
-        case 'state.terminated': cur.state = 'terminated'; break;
-        case 'state.waiting.reason': case 'state.terminated.reason': cur.reason = val; break;
-        case 'state.waiting.message': case 'state.terminated.message': cur.message = val; break;
-        case 'state.terminated.exitCode': cur.exitCode = +val; break;
-        case 'lastState.terminated.reason': cur.lastReason = val; break;
-        case 'lastState.terminated.exitCode': cur.lastExit = +val; break;
-        case 'lastState.terminated.finishedAt': cur.lastFinished = val; break;
-      }
-    }
-    return res;
-  }
-
   /* ---------------- Chargement d'un bundle ---------------- */
   /** Nom affiché d'un bundle : nom du cluster dans le manifest, sinon nom du fichier sans extension. */
   function bundleLabel(manifest, fileName) {
@@ -115,11 +43,10 @@
     b.windowStart = isFinite(b.generatedAt) && manifest && manifest.since_seconds ? b.generatedAt - manifest.since_seconds * 1000 : NaN;
 
     const pk = (ns, name) => ns + '/' + name;
-    const newPod = (ns, name) => ({ key: pk(ns, name), ns, name, node: '', phase: '', restarts: {}, errors: {}, containers: [], files: [], bundle: b });
+    const newPod = (ns, name) => ({ key: pk(ns, name), ns, name, node: '', restarts: {}, lastRestart: {}, files: [], bundle: b });
     if (manifest && Array.isArray(manifest.pods)) {
       for (const p of manifest.pods) {
-        const pod = Object.assign(newPod(p.namespace, p.name), { node: p.node || '', phase: p.phase || '', restarts: p.restarts || {}, errors: p.errors || {},
-          restartsScope: p.restarts_scope || '', lastRestart: p.last_restart || {} });
+        const pod = Object.assign(newPod(p.namespace, p.name), { node: p.node || '', restarts: p.restarts || {}, lastRestart: p.last_restart || {} });
         b.pods.push(pod); b.podMap.set(pod.key, pod);
       }
     }
@@ -140,16 +67,7 @@
       const base = parts[parts.length - 1];
       onProgress(done / total, rel);
       b.totalBytes += e.size;
-      if (base === 'pod.yaml') {
-        const pod = getPod(ns, podName);
-        try {
-          const y = parsePodYaml(await e.text());
-          pod.containers = y.containers;
-          if (!pod.phase) pod.phase = y.phase;
-          if (!pod.node) pod.node = y.nodeName;
-          pod.startTime = y.startTime;
-        } catch (err) { pod.yamlError = String(err); }
-      } else if (/\.(log|txt)$/.test(base)) {
+      if (/\.(log|txt)$/.test(base)) {
         const previous = /\.previous\.log$/.test(base);
         const container = base.replace(/(\.previous)?\.(log|txt)$/, '');
         const file = newFile(b, rel, ns, podName, container, previous, e.size);
@@ -305,12 +223,10 @@
 
   /* ---------------- Analyse globale ---------------- */
   const SEV_W = { critical: 25, high: 8, medium: 3, low: 0.5, info: 0, noise: 0 };
-  const downgrade = s => ({ critical: 'high', high: 'medium', medium: 'low', low: 'low' })[s] || s;
   const fmtDate = t => isFinite(t) ? new Date(t).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '?';
   const fmtTime = t => isFinite(t) ? new Date(t).toISOString().slice(11, 16) : '?';
   const fileLabel = f => f.ns + '/' + f.pod + '/' + f.container + (f.previous ? ' (previous)' : '');
   const plural = (n, s, p) => n + ' ' + (n > 1 ? (p || s + 's') : s);
-  const daysAgo = (from, ref) => Math.floor((ref - from) / 864e5);
 
   /** Options d'analyse (modifiées par l'interface, par ex. --databases côté serveur). */
   const options = { databases: false };
@@ -464,109 +380,23 @@
     const findings = [];
     const add = f => { f.id = 'F' + findings.length; findings.push(f); };
 
-    /* --- 1. Nœuds --- */
-    const seenNodeCond = new Set();
+    /* --- 1. Redémarrages (déduits des instances de conteneur vues dans les logs) --- */
     for (const b of bundles) {
-      for (const n of b.nodes) {
-        for (const c of n.conditions || []) {
-          const bad = c.type === 'Ready' ? c.status !== 'True' : c.status === 'True';
-          const key = n.name + c.type;
-          if (!bad || seenNodeCond.has(key)) continue;
-          seenNodeCond.add(key);
-          add({ sev: c.type === 'Ready' ? 'critical' : 'high', cat: 'Kubernetes', bundle: b, source: 'manifest',
-            title: c.type === 'Ready' ? `Nœud ${n.name} NotReady` : `Nœud ${n.name} : ${c.type}`,
-            detail: `Condition ${c.type}=${c.status} sur le nœud ${n.name}.`,
-            why: c.type === 'Ready' ? "Le kubelet du nœud ne remonte plus en bonne santé : ses pods peuvent être évincés ou injoignables."
-              : 'Le nœud est sous pression de ressources : des évictions sont possibles.',
-            action: 'Vérifier le nœud (kubectl describe node, journalctl -u k3s, df -h, free -m).',
-            filter: { node: n.name } });
-        }
-      }
-    }
-
-    /* --- 2. Pods et conteneurs --- */
-    for (const b of bundles) {
-      const ref = isFinite(b.generatedAt) ? b.generatedAt : Date.now();
       for (const p of b.pods) {
-        const containers = p.containers.length ? p.containers
-          : Object.keys(p.restarts).map(name => ({ name, restartCount: p.restarts[name], state: '', reason: '' }));
-        const podFilter = { pod: p.key, bundle: b.id };
-        const inWindow = p.restartsScope === 'window'; // redémarrages déduits des logs (sans kubectl)
-
-        if (p.phase && !/^(Running|Succeeded)$/.test(p.phase)) {
-          const waiting = containers.filter(c => c.state === 'waiting' || (c.state === 'terminated' && c.reason !== 'Completed'));
-          const reasons = waiting.map(c => `${c.name} : ${c.reason || c.state}${c.message ? ' — ' + c.message : ''}`);
-          const imagePull = waiting.some(c => /ImagePull|ErrImage/.test(c.reason));
-          const st = p.startTime ? Date.parse(p.startTime) : NaN;
-          const age = isFinite(st) ? daysAgo(st, ref) : null;
-          add({ sev: p.phase === 'Failed' || waiting.some(c => /CrashLoop/.test(c.reason)) ? 'critical' : 'high',
-            cat: 'Kubernetes', bundle: b, source: 'manifest',
-            title: `Pod ${p.name} en phase ${p.phase}` + (waiting[0] && waiting[0].reason ? ` (${waiting[0].reason})` : ''),
-            detail: `${p.ns}/${p.name} sur ${p.node || '?'}` + (age != null ? `, bloqué depuis ${plural(age, 'jour')} (créé le ${p.startTime})` : '') + '.' +
-              (reasons.length ? '\n' + reasons.join('\n') : ''),
-            why: imagePull ? "L'image ne peut pas être téléchargée (tag erroné, registry privée sans identifiants, ou registry injoignable depuis le cluster)."
-              : "Le pod ne tourne pas : le service ou le job qu'il porte est indisponible.",
-            action: imagePull ? "Vérifier le nom et le tag de l'image, l'imagePullSecret et l'accès à la registry depuis les nœuds."
-              : 'kubectl describe pod et les événements du namespace.',
-            filter: podFilter });
+        for (const [name, rc] of Object.entries(p.restarts)) {
+          if (!(rc > 0)) continue;
+          const isInit = /^(wait|init|.*-init|.*check-socket|.*perms|.*-setup|setup|mount-|clean-|install-|apply-)/.test(name);
+          const sev = isInit ? 'low' : rc >= 10 ? 'high' : rc >= 3 ? 'medium' : 'low';
+          add({ sev, cat: 'Kubernetes', bundle: b, source: 'manifest',
+            title: `${rc} redémarrage${rc > 1 ? 's' : ''} ou recréation${rc > 1 ? 's' : ''} ${isInit ? "de l'init container" : 'du conteneur'} ${name} (${p.name})`,
+            detail: `${p.ns}/${p.name} sur ${p.node || '?'}. ${plural(rc + 1, 'instance')} du conteneur dans la fenêtre` +
+              (p.lastRestart[name] ? `, la dernière démarrée vers ${p.lastRestart[name]}` : '') +
+              ". Un redémarrage du conteneur ne se distingue pas d'une recréation du pod sous le même nom (StatefulSet).",
+            why: isInit ? "Un init container qui redémarre attend souvent une dépendance au démarrage (base de données, socket, volume)."
+              : 'Des redémarrages répétés signalent un crash, une liveness probe en échec ou un problème de configuration.',
+            action: 'Lire la fin des logs précédents (previous.log) : ils montrent ce qui a précédé chaque arrêt.',
+            filter: { pod: p.key, bundle: b.id } });
         }
-
-        for (const c of containers) {
-          if (c.state === 'waiting' && /CrashLoopBackOff/.test(c.reason) && p.phase === 'Running') {
-            add({ sev: 'critical', cat: 'Kubernetes', bundle: b, source: 'pod.yaml',
-              title: `Conteneur ${c.name} en CrashLoopBackOff (${p.name})`, detail: c.message || '',
-              why: 'Le conteneur plante en boucle dès son démarrage.',
-              action: "Lire les logs précédents (previous.log) et le code de sortie.", filter: podFilter });
-          }
-          const rc = c.restartCount || p.restarts[c.name] || 0;
-          if (c.lastReason === 'OOMKilled' || c.reason === 'OOMKilled') {
-            add({ sev: 'critical', cat: 'Ressources', bundle: b, source: 'pod.yaml',
-              title: `Conteneur ${c.name} tué par OOM (${p.name})`,
-              detail: `${plural(rc, 'redémarrage')}. Dernière terminaison : OOMKilled${c.lastFinished ? ' le ' + c.lastFinished : ''}.`,
-              why: 'Le conteneur a dépassé sa limite mémoire.', action: 'Augmenter limits.memory ou analyser la consommation mémoire.', filter: podFilter });
-            continue;
-          }
-          if (rc > 0) {
-            const isInit = c.init || /^(wait|init|.*-init|.*check-socket|.*perms|.*-setup|setup|mount-|clean-|install-|apply-)/.test(c.name);
-            let sev = isInit ? 'low' : rc >= 10 ? 'high' : rc >= 3 ? 'medium' : 'low';
-            const lastT = c.lastFinished ? Date.parse(c.lastFinished) : NaN;
-            const old = isFinite(lastT) && isFinite(b.windowStart) && lastT < b.windowStart;
-            if (old) sev = downgrade(sev);
-            add({ sev, cat: 'Kubernetes', bundle: b, source: 'manifest',
-              title: inWindow
-                ? `${rc} redémarrage${rc > 1 ? 's' : ''} ou recréation${rc > 1 ? 's' : ''} ${isInit ? "de l'init container" : 'du conteneur'} ${c.name} (${p.name})`
-                : `${plural(rc, 'redémarrage')} ${isInit ? "de l'init container" : 'du conteneur'} ${c.name} (${p.name})`,
-              detail: `${p.ns}/${p.name} sur ${p.node || '?'}.` +
-                (inWindow ? ` Déduit des logs : ${plural(rc + 1, 'instance')} du conteneur dans la fenêtre` +
-                  (p.lastRestart[c.name] ? `, la dernière démarrée vers ${p.lastRestart[c.name]}` : '') +
-                  ". Sans kubectl, on ne distingue pas un redémarrage du conteneur d'une recréation du pod sous le même nom (StatefulSet), et la raison des arrêts n'est pas connue." : '') +
-                (c.lastReason ? ` Dernière terminaison : ${c.lastReason}${c.lastExit != null ? ' (exit ' + c.lastExit + ')' : ''}` : '') +
-                (c.lastFinished ? ` le ${c.lastFinished}` : '') +
-                (old ? ` — antérieur à la fenêtre du bundle (il y a ${plural(daysAgo(lastT, ref), 'jour')}) : les redémarrages sont plus anciens que les logs collectés.`
-                  : (c.lastReason || c.lastFinished ? '.' : '')),
-              why: isInit ? "Un init container qui redémarre attend souvent une dépendance au démarrage (base de données, socket, volume)."
-                : 'Des redémarrages répétés signalent un crash, une liveness probe en échec ou un problème de configuration.',
-              action: old ? "Vérifier que l'instabilité est résolue (aucun redémarrage récent). Les logs précédents ne couvrent que le dernier crash."
-                : 'Consulter les logs précédents (previous.log), le code de sortie et les liveness probes.',
-              filter: podFilter });
-          }
-        }
-        for (const [cname, err] of Object.entries(p.errors || {})) {
-          add({ sev: 'info', cat: 'Collecte', bundle: b, source: 'manifest',
-            title: `Log non collecté : ${cname} (${p.name})`, detail: `Erreur remontée par le collecteur : « ${err} ».`,
-            why: "Le collecteur n'a pas pu récupérer ce log (conteneur jamais démarré ou logs purgés).",
-            action: '-', filter: podFilter });
-        }
-      }
-    }
-
-    for (const b of bundles) {
-      if (b.manifest && b.manifest.cluster_state === 'logs') {
-        add({ sev: 'info', cat: 'Collecte', bundle: b, source: 'manifest',
-          title: "État du cluster non collecté (bundle sans kubectl)",
-          detail: "Nœuds et redémarrages sont déduits des métadonnées des logs. Absents : phase des pods (Pending, CrashLoopBackOff, ImagePullBackOff), raisons d'arrêt (OOMKilled, code de sortie), état des nœuds (NotReady, pressions), et les pods qui n'ont écrit aucun log dans la fenêtre.",
-          why: "Un pod qui ne démarre pas, ou qui est tué par OOM, n'écrit rien dans ses logs : ces problèmes ne sont pas visibles ici.",
-          action: "Pour un diagnostic complet, regénérer le bundle avec kubectl (--with-kubectl), ou collecter aussi les événements Kubernetes dans VictoriaLogs." });
       }
     }
 
@@ -575,9 +405,7 @@
       if (f.previous && f.n) {
         add({ sev: 'medium', cat: 'Kubernetes', bundle: f.bundle, source: 'logs',
           title: `Logs du conteneur précédent disponibles : ${f.container} (${f.pod})`,
-          detail: `${plural(f.n, 'ligne')} ` + (f.bundle.manifest && f.bundle.manifest.source === 'victorialogs'
-            ? "des instances précédentes du conteneur dans la fenêtre (séparées d'après l'identifiant de conteneur)."
-            : "de l'instance précédente du conteneur."),
+          detail: `${plural(f.n, 'ligne')} des instances précédentes du conteneur dans la fenêtre.`,
           why: "Ces logs montrent ce qui s'est passé juste avant le dernier crash.",
           action: 'Lire la fin de ce fichier.', filter: { files: [f.id] } });
       }
@@ -761,6 +589,6 @@
     return { bundles, files, timeline, signatures, findings, score, tMin, tMax };
   }
 
-  Object.assign(L, { options, loadBundle, analyze, parsePodYaml, fileLabel, fmtDate, fmtTime, plural,
+  Object.assign(L, { options, loadBundle, analyze, fileLabel, fmtDate, fmtTime, plural,
     entry, lineText, lineRaw, globalOrder, ref, refFile, refIdx });
 })(typeof window !== 'undefined' ? window : globalThis);

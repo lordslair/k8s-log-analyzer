@@ -1,5 +1,5 @@
 /* Parsing of log lines in the formats found in the log bundles.
- * Every line starts with the RFC3339 timestamp added by Kubernetes (kubectl logs --timestamps).
+ * Every line starts with an RFC3339 timestamp (added when the bundle is built).
  * Levels are normalized: 0=debug 1=info 2=warn 3=error 4=critical.
  */
 (function (root) {
