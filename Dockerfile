@@ -3,11 +3,9 @@
 #   docker build -t k8s-log-analyzer .
 #   docker run --rm -p 127.0.0.1:8080:8080 k8s-log-analyzer [--databases] [--victorialogs URL]
 
-ARG PYTHON_VERSION=3.13
+FROM python:3.13-alpine3.25
 
-FROM python:${PYTHON_VERSION}-slim
-
-RUN useradd --create-home --uid 10001 app
+RUN adduser -D -u 10001 app
 WORKDIR /app
 COPY frontend/ frontend/
 COPY scripts/ scripts/

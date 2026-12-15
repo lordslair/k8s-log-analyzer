@@ -23,9 +23,15 @@ jobs:
       - name: Checkout 🛎️
         uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - name: Read Python version from Dockerfile 🔎
+        id: pyver
+        run: |
+          echo "version=$(sed -nE 's/^FROM python:([0-9.]+)-.*/\1/p' Dockerfile | head -1)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python ${{ steps.pyver.outputs.version }} 🐍
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: ${{ steps.pyver.outputs.version }}
 
       - name: Set up Node 🟢
         uses: actions/setup-node@v4

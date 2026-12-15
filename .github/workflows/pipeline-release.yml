@@ -1,5 +1,5 @@
-# Runs tests on every push and pull request to main,
-# then builds and pushes the edge Docker images (main pushes only)
+# Runs tests on every v* tag push,
+# then builds and pushes the release Docker images
 name: Pipeline Release
 
 on:
@@ -31,7 +31,6 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ steps.pyver.outputs.version }}
-          cache: pip
 
       - name: Set up Node 🟢
         uses: actions/setup-node@v4
@@ -52,8 +51,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
-    # Only push images on main pushes, never on pull requests
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Only push images on v* tag pushes
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
 
     steps:
     - name: Checkout 🛎️
