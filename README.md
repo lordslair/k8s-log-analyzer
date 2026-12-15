@@ -1,84 +1,84 @@
 ## k8s-log-analyzer
 
-Outil d'analyse de log bundles Kubernetes. L'analyse est faite entièrement dans le navigateur : les logs ne sont jamais envoyés à un serveur.
+A tool for analyzing Kubernetes log bundles. All the analysis happens in the browser: logs are never sent to a server.
 
-### Générer le bundle depuis VictoriaLogs
+### Generating a bundle from VictoriaLogs
 
-Les logs du cluster doivent être envoyés dans VictoriaLogs (vlagent, OpenTelemetry collector, Vector, Fluent Bit…). Le bundle se génère avec [scripts/vlogs_bundle.py](scripts/vlogs_bundle.py), qui ne demande que `python3` :
+The cluster's logs must be shipped to VictoriaLogs (vlagent, OpenTelemetry Collector, Vector, Fluent Bit…). Generate a bundle with [scripts/vlogs_bundle.py](scripts/vlogs_bundle.py), which only needs `python3`:
 
 ```bash
 python3 scripts/vlogs_bundle.py --url http://127.0.0.1:9428 -s 24h
 ```
 
-Cette commande produit `logs-bundle-<cluster>-<date>.zip` dans le dossier courant. C'est ce fichier qu'il faut fournir. L'app peut aussi charger les logs directement depuis VictoriaLogs, sans passer par un fichier (voir plus bas).
+This writes `logs-bundle-<cluster>-<date>.zip` to the current directory. That file is the one to hand over. The app can also load logs straight from VictoriaLogs, without a file (see below).
 
-Options :
+Options:
 
-| Option | Rôle | Défaut |
+| Option | Purpose | Default |
 |---|---|---|
-| `--url URL` | URL de VictoriaLogs (`http(s)://hôte:port`) | obligatoire |
-| `-s DURÉE` | fenêtre de logs, en `s`, `m`, `h` ou `d` (ex. `15m`, `6h`, `2d`) | `1h` |
-| `-n NAMESPACE` | namespace à collecter (répétable) | tous |
-| `-c NOM` | nom du cluster, affiché dans l'app | hôte de VictoriaLogs |
-| `-o FICHIER` | nom de l'archive | `logs-bundle-<cluster>-<date>.zip` |
-| `--fields ns,pod,conteneur` | noms des champs Kubernetes | détection automatique (`k8s.namespace.name`, `kubernetes.pod_namespace`…) |
-| `--limit N` | nombre maximal de lignes | 2 000 000 |
-| `--account-id`, `--project-id` | VictoriaLogs multi-tenant | – |
+| `--url URL` | VictoriaLogs URL (`http(s)://host:port`) | required |
+| `-s DURATION` | log window, in `s`, `m`, `h` or `d` (e.g. `15m`, `6h`, `2d`) | `1h` |
+| `-n NAMESPACE` | namespace to collect (repeatable) | all |
+| `-c NAME` | cluster name shown in the app | VictoriaLogs host |
+| `-o FILE` | archive name | `logs-bundle-<cluster>-<date>.zip` |
+| `--fields ns,pod,container` | Kubernetes field names | auto-detected (`k8s.namespace.name`, `kubernetes.pod_namespace`…) |
+| `--limit N` | maximum number of lines | 2,000,000 |
+| `--account-id`, `--project-id` | multi-tenant VictoriaLogs | – |
 
-Exemple : `python3 scripts/vlogs_bundle.py --url http://127.0.0.1:9428 -s 6h -n kube-system -n flux-system -o incident.zip`
+Example: `python3 scripts/vlogs_bundle.py --url http://127.0.0.1:9428 -s 6h -n kube-system -n flux-system -o incident.zip`
 
-Contenu de l'archive :
+Archive layout:
 
 ```
 logs-bundle-<cluster>-<date>/
-├── manifest.json                      # cluster, date, fenêtre, nœuds, pods, redémarrages
+├── manifest.json                      # cluster, date, window, nodes, pods, restarts
 └── <namespace>/<pod>/
-    ├── <conteneur>.log                # lignes horodatées, triées
-    └── <conteneur>.previous.log       # instances précédentes du conteneur, s'il a redémarré
+    ├── <container>.log                # timestamped lines, sorted
+    └── <container>.previous.log       # earlier instances of the container, if it restarted
 ```
 
-Le nœud de chaque pod et les redémarrages sont déduits des métadonnées des logs :
-- **Nœud** : `kubernetes.pod_node_name` ou `k8s.node.name`.
-- **Redémarrages** : chaque instance d'un conteneur a son propre identifiant (`kubernetes.container_id`, ou `k8s.container.restart_count` en OpenTelemetry). Seuls les redémarrages de la fenêtre sont comptés, et un pod recréé sous le même nom (StatefulSet) compte aussi, car il ne se distingue pas d'un redémarrage.
+Each pod's node and its restarts are derived from the log metadata:
+- **Node**: `kubernetes.pod_node_name` or `k8s.node.name`.
+- **Restarts**: each instance of a container has its own ID (`kubernetes.container_id`, or `k8s.container.restart_count` with OpenTelemetry). Only restarts within the window are counted. A pod recreated under the same name (StatefulSet) also counts, because it can't be told apart from a restart.
 
-Un pod qui ne démarre pas, ou qui est tué par manque de mémoire, n'écrit rien dans ses logs : ces problèmes ne sont pas visibles dans le bundle. Pour les voir, il faut aussi envoyer les événements Kubernetes dans VictoriaLogs.
+A pod that never starts, or that gets killed for running out of memory, writes nothing to its logs, so these problems don't show up in the bundle. To see them, also ship Kubernetes events to VictoriaLogs.
 
-### Consulter l'app
+### Running the app
 
 ```bash
-python3 frontend/server.py            # écoute sur 127.0.0.1:8080
+python3 frontend/server.py            # listens on 127.0.0.1:8080
 ```
 
-Depuis ton poste, ouvre un tunnel puis va sur http://localhost:8080 :
+From your machine, open a tunnel, then go to http://localhost:8080:
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 <machine>
 ```
 
-Il suffit ensuite de glisser-déposer le `.zip` dans la page.
+Then drag and drop the `.zip` onto the page.
 
-Pour charger les logs directement depuis VictoriaLogs, sans passer par un `.zip`, utilise le bouton « Depuis VictoriaLogs » de l'app. Il permet de saisir l'URL de VictoriaLogs (`http(s)://hôte:port`), une fenêtre de temps et des namespaces. L'app retient la dernière URL utilisée dans le navigateur. `--victorialogs` fixe l'URL proposée par défaut :
+To load logs straight from VictoriaLogs without a `.zip`, use the "Depuis VictoriaLogs" button in the app. It asks for the VictoriaLogs URL (`http(s)://host:port`), a time window and namespaces. The app remembers the last URL used in the browser. `--victorialogs` sets the default URL:
 
 ```bash
 python3 frontend/server.py --victorialogs http://127.0.0.1:9428
 ```
 
-C'est le serveur qui interroge VictoriaLogs : l'URL doit être joignable depuis la machine du serveur, pas depuis ton poste. Il accepte n'importe quelle URL saisie dans l'app ; garde donc l'écoute par défaut sur `127.0.0.1` (accès par tunnel SSH). Le serveur construit le bundle et l'app l'analyse comme un fichier déposé.
+The server is the one that queries VictoriaLogs, so the URL must be reachable from the server's machine, not from yours. It accepts any URL entered in the app, so keep the default listen address of `127.0.0.1` (access through the SSH tunnel). The server builds the bundle and the app analyzes it as if the file had been dropped onto the page.
 
-#### Analyse des bases de données
+#### Database analysis
 
 ```bash
 python3 frontend/server.py --databases
 ```
 
-L'onglet Anomalies analyse alors aussi les bases de données présentes dans les logs. Sans le serveur, ajouter `?databases` à l'URL de la page a le même effet.
+The Anomalies tab then also analyzes the databases found in the logs. Without the server, adding `?databases` to the page URL does the same.
 
-- **Détection** : le moteur est reconnu au format des lignes de chaque fichier de logs, quel que soit le nom du pod. Moteurs reconnus : Redis, MySQL/MariaDB, MongoDB (format natif ou reconstruit depuis VictoriaLogs) et PostgreSQL. Les logs des clients, comme les jobs de sauvegarde, ne sont pas comptés comme des bases.
-- **Règles par moteur** ([knowledge.js](frontend/static/js/knowledge.js), `DB_KB`) : crash et corruption, disque plein, persistance, mémoire, limites de connexions, réplication, authentification, verrous, requêtes lentes, sondes. Elles s'appliquent à toutes les lignes, y compris au niveau info, puisque MongoDB journalise par exemple ses échecs d'authentification en info. Chaque anomalie liste les valeurs les plus fréquentes (utilisateur, hôte, collection…).
-- **IP publiques** : une anomalie signale les connexions reçues depuis des adresses qui ne sont pas privées.
-- **Inventaire** : une anomalie de niveau info liste les bases détectées, avec leur nombre de lignes et d'erreurs.
+- **Detection**: the engine is recognized from the line format of each log file, whatever the pod is called. Supported engines: Redis, MySQL/MariaDB, MongoDB (native format or rebuilt from VictoriaLogs) and PostgreSQL. Client logs, such as backup jobs, aren't counted as databases.
+- **Per-engine rules** ([knowledge.js](frontend/static/js/knowledge.js), `DB_KB`): crashes and corruption, full disks, persistence, memory, connection limits, replication, authentication, locks, slow queries, probes. They apply to every line, info level included, since MongoDB for instance logs its authentication failures at info level. Each anomaly lists the most frequent values (user, host, collection…).
+- **Public IPs**: an anomaly flags connections received from non-private addresses.
+- **Inventory**: an info-level anomaly lists the detected databases, with their line and error counts.
 
-Les combiner : `python3 frontend/server.py --databases --victorialogs http://127.0.0.1:9428`.
+Both together: `python3 frontend/server.py --databases --victorialogs http://127.0.0.1:9428`.
 
 ### Docker
 
@@ -87,13 +87,20 @@ docker build -t k8s-log-analyzer .
 docker run --rm -p 127.0.0.1:8080:8080 k8s-log-analyzer --databases
 ```
 
-Ou avec Compose : `docker compose up -d --build` ([compose.yaml](compose.yaml)). Les options du serveur se passent après le nom de l'image, ou dans `command:` avec Compose.
+Or with Compose: `docker compose up -d --build` ([compose.yaml](compose.yaml)). Server options go after the image name, or under `command:` with Compose.
 
-- **Port** : dans le conteneur, le serveur écoute sur toutes les interfaces (`HOST=0.0.0.0`). Publie le port sur `127.0.0.1` côté hôte, comme ci-dessus, pour qu'il ne soit accessible que par le tunnel SSH.
-- **VictoriaLogs** : dans le conteneur, `127.0.0.1` désigne le conteneur lui-même. Pour un service de l'hôte (VictoriaLogs, port-forward ou tunnel), utilise `http://host.docker.internal:<port>` avec `--add-host host.docker.internal:host-gateway`. Ce service doit alors écouter sur l'interface Docker (`172.17.0.1`), et le pare-feu de l'hôte doit laisser passer ce trafic. Le plus simple, surtout avec un pare-feu comme UFW, est le réseau de l'hôte :
+- **Port**: inside the container, the server listens on all interfaces (`HOST=0.0.0.0`). Publish the port on `127.0.0.1` on the host, as above, so that it's only reachable through the SSH tunnel.
+- **VictoriaLogs**: inside the container, `127.0.0.1` is the container itself. For a service running on the host (VictoriaLogs, a port-forward or a tunnel), use `http://host.docker.internal:<port>` with `--add-host host.docker.internal:host-gateway`. That service must then listen on the Docker interface (`172.17.0.1`), and the host firewall must allow the traffic. The simplest option, especially with a firewall such as UFW, is the host network:
 
   ```bash
   docker run --rm --network host -e HOST=127.0.0.1 k8s-log-analyzer --victorialogs http://127.0.0.1:9428
   ```
 
-- **Image** : l'utilisateur n'est pas root et un healthcheck interroge `/api/config`. Le [.dockerignore](.dockerignore) n'envoie au build que `frontend/` et `scripts/`, jamais de bundles ni de secrets.
+- **Image**: it runs as a non-root user, and a healthcheck queries `/api/config`. The [.dockerignore](.dockerignore) only sends `frontend/` and `scripts/` to the build, never bundles or secrets.
+
+### Tests and continuous integration
+
+```bash
+python3 -m unittest discover -s tests          # VictoriaLogs export and server (built-in fake VictoriaLogs)
+node --test 'tests/js/*.test.mjs'              # parsers, rules, end-to-end analysis (Node 22+)
+```
