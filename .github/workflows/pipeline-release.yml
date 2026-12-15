@@ -1,0 +1,94 @@
+# Runs tests on every push and pull request to main,
+# then builds and pushes the edge Docker images (main pushes only)
+name: Pipeline Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout 🛎️
+        uses: actions/checkout@v4
+
+      - name: Read Python version from Dockerfile 🔎
+        id: pyver
+        run: |
+          echo "version=$(sed -nE 's/^FROM python:([0-9.]+)-.*/\1/p' Dockerfile | head -1)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python ${{ steps.pyver.outputs.version }} 🐍
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ steps.pyver.outputs.version }}
+          cache: pip
+
+      - name: Set up Node 🟢
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: JavaScript Syntax
+        run: for f in frontend/static/js/*.js; do node --check "$f"; done
+
+      - name: Python Tests ⚙️
+        run: python -m unittest discover -s tests -v
+
+      - name: JavaScript Tests ⚙️
+        run: node --test 'tests/js/*.test.mjs'
+
+  build-push:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    # Only push images on main pushes, never on pull requests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+    - name: Checkout 🛎️
+      uses: actions/checkout@v7
+
+    - name: Log in to Docker Hub 🔐
+      uses: docker/login-action@v4
+      with:
+        username: ${{ vars.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_PASSWORD }}
+
+    - name: Extracting Metadata 🔧
+      id: meta
+      uses: docker/metadata-action@v6
+      with:
+        images: ${{ vars.DOCKER_USERNAME }}/k8s-log-analyzer
+        tags: |
+          type=semver,pattern={{version}}
+          type=semver,pattern={{major}}.{{minor}}
+          type=sha,prefix=,suffix=,format=short
+          type=edge
+          type=raw,value=latest
+
+    - name: Set up Docker Buildx 🧰
+      uses: docker/setup-buildx-action@v4
+
+    - name: Build 🏗️ & Push to Docker Hub 🚀
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: ./Dockerfile
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        build-args: |
+          GIT_COMMIT=${{ github.sha }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max

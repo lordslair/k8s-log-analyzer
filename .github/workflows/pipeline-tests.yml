@@ -1,6 +1,6 @@
 # Runs tests on every push and pull request to main,
 # then builds and pushes the edge Docker images (main pushes only)
-name: Pipeline Tests (ALL)
+name: Pipeline Tests
 
 on:
   push:
