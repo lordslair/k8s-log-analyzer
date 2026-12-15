@@ -50,11 +50,25 @@ Si les logs du cluster sont envoyés dans VictoriaLogs (vlagent, OpenTelemetry c
 
 Les options `-s`, `-n`, `-c` et `-o` restent valables. Ce mode demande `python3`. Pour les cas particuliers, `scripts/vlogs_bundle.py` s'appelle aussi directement (`--help` pour la liste des options) :
 - `--fields ns,pod,conteneur` force les noms des champs Kubernetes. Par défaut, ils sont détectés automatiquement (`k8s.namespace.name`, `kubernetes.pod_namespace`…).
-- `--no-kubectl` produit un bundle avec les logs seulement.
+- `--no-kubectl` n'interroge pas le cluster : le nœud de chaque pod et les redémarrages sont alors déduits des métadonnées des logs (voir plus bas).
 - `--limit N` fixe le nombre maximal de lignes (2 000 000 par défaut).
 - `--account-id` et `--project-id` servent pour un VictoriaLogs multi-tenant.
 
-Différences avec le mode `kubectl logs` : il n'y a pas de fichiers `.previous.log`, car les logs de toutes les instances d'un conteneur sont regroupés dans le même fichier. Les `pod.yaml` sont réduits aux statuts des conteneurs, qui sont les seules informations que l'app utilise.
+Différences avec le mode `kubectl logs` : les `pod.yaml` sont réduits aux statuts des conteneurs, qui sont les seules informations que l'app utilise. Les logs des instances précédentes d'un conteneur sont séparés dans `<conteneur>.previous.log`, d'après l'identifiant de conteneur (`kubernetes.container_id`, ou `k8s.container.restart_count` en OpenTelemetry).
+
+**Sans kubectl**, l'état du cluster est déduit des métadonnées des logs :
+
+| Information | Sans kubectl |
+|---|---|
+| Nœud de chaque pod, liste des nœuds | Oui (`kubernetes.pod_node_name` ou `k8s.node.name`), pour les pods qui ont écrit des logs |
+| Redémarrages | Ceux de la fenêtre seulement. Un pod recréé sous le même nom (StatefulSet) compte aussi, car on ne peut pas le distinguer d'un redémarrage |
+| Logs de l'instance précédente | Oui |
+| Phase des pods (Pending, CrashLoopBackOff, ImagePullBackOff) | Non |
+| Raison des arrêts (OOMKilled, code de sortie) | Non |
+| État des nœuds (NotReady, pressions) | Non |
+| Pods qui n'ont écrit aucun log dans la fenêtre | Non |
+
+Un pod qui ne démarre pas, ou qui est tué par OOM, n'écrit rien : ces problèmes ne sont visibles qu'avec kubectl, ou en envoyant aussi les événements Kubernetes dans VictoriaLogs. L'app le rappelle par une anomalie de niveau info.
 
 ### Consulter l'app
 

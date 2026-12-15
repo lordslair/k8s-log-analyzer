@@ -145,7 +145,7 @@
     $('#vlBtn').hidden = false;
     $('#vlHint').hidden = false;
     $('#vlNote').textContent = cfg.kubectl ? "L'état des pods et des nœuds est ajouté via kubectl."
-      : "Logs seulement : l'état des pods (phase, redémarrages) n'est pas disponible dans ce mode.";
+      : "Sans kubectl : nœuds et redémarrages sont déduits des logs ; la phase des pods, les OOMKilled et l'état des nœuds ne sont pas disponibles.";
   }).catch(() => {});
   $('#vlBtn').onclick = $('#vlLink').onclick = () => vlDialog.showModal();
   $('#vlCancel').onclick = () => vlDialog.close();

@@ -35,6 +35,15 @@ FIELD_CANDIDATES = {
     "pod": ["k8s.pod.name", "kubernetes.pod_name", "kubernetes_pod_name", "pod"],
     "container": ["k8s.container.name", "kubernetes.container_name", "kubernetes_container_name", "container"],
 }
+# Métadonnées facultatives, utilisées quand kubectl n'est pas disponible :
+#   node     : nœud du pod
+#   instance : identifiant de l'instance du conteneur (change à chaque redémarrage),
+#              ou compteur de redémarrages (k8s.container.restart_count, OpenTelemetry)
+META_CANDIDATES = {
+    "node": ["k8s.node.name", "kubernetes.pod_node_name", "kubernetes.host", "kubernetes_host", "kubernetes.node_name"],
+    "instance": ["k8s.container.restart_count", "kubernetes.container_id", "container.id", "kubernetes.docker_id",
+                 "kubernetes_docker_id"],
+}
 DEFAULT_LIMIT = 2_000_000
 DURATION_RE = re.compile(r"^(\d+)([smhd])$")
 NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
@@ -154,8 +163,20 @@ class VictoriaLogs:
         with self._post("/select/logsql/field_names", {"query": query}) as r:
             return {v.get("value") for v in json.load(r).get("values", [])}
 
+    def count(self, query):
+        with self._post("/select/logsql/query", {"query": query + " | stats count() n"}) as r:
+            for line in r:
+                if line.strip():
+                    return int(json.loads(line).get("n") or 0)
+        return 0
+
     def query(self, query, limit):
-        with self._post("/select/logsql/query", {"query": query, "limit": str(limit)}) as r:
+        # Le paramètre limit oblige VictoriaLogs à trier toute la fenêtre en mémoire pour garder
+        # les lignes les plus récentes : ne le passer que si la fenêtre dépasse réellement la limite.
+        params = {"query": query}
+        if self.count(query) > limit:
+            params["limit"] = str(limit)
+        with self._post("/select/logsql/query", params) as r:
             for line in r:
                 line = line.strip()
                 if line:
@@ -163,12 +184,13 @@ class VictoriaLogs:
 
 
 def detect_fields(vl, since, forced=None):
+    present = vl.field_names(f"_time:{since}")
+    meta = {role: next((c for c in cands if c in present), None) for role, cands in META_CANDIDATES.items()}
     if forced:
         parts = [p.strip() for p in forced.split(",")]
         if len(parts) != 3 or not all(parts):
             raise BundleError("--fields attend 3 noms séparés par des virgules : namespace,pod,conteneur")
-        return dict(zip(("namespace", "pod", "container"), parts))
-    present = vl.field_names(f"_time:{since}")
+        return {**dict(zip(("namespace", "pod", "container"), parts)), **meta}
     fields = {}
     for role, candidates in FIELD_CANDIDATES.items():
         found = next((c for c in candidates if c in present), None)
@@ -177,7 +199,7 @@ def detect_fields(vl, since, forced=None):
                 f"Aucun champ {role} Kubernetes trouvé dans VictoriaLogs sur les dernières {since} "
                 f"(essayés : {', '.join(candidates)}). Indiquer les noms avec --fields namespace,pod,conteneur.")
         fields[role] = found
-    return fields
+    return {**fields, **meta}
 
 
 # ---------------- kubectl (facultatif) ----------------
@@ -260,15 +282,21 @@ def build_bundle(url, since="1h", namespaces=(), fields=None, limit=DEFAULT_LIMI
     if namespaces:
         q += f" {lq(nsf)}:in({','.join(lq(n) for n in namespaces)})"
 
-    skip = {x for x in (nsf, podf, cf) if x}
-    groups = {}
+    nodef, instf = f["node"], f["instance"]
+    skip = {x for x in (nsf, podf, cf, nodef, instf) if x}
+    groups = {}          # (ns, pod, conteneur) -> {instance: [(ts, ligne)]}
+    pod_nodes = {}       # (ns, pod) -> nœud
     count = 0
     for rec in vl.query(q, limit):
         ts = norm_ts(rec.get("_time", ""))
         if not ts:
             continue
-        key = (rec.get(nsf, ""), rec.get(podf, ""), rec.get(cf, "") if cf else "")
-        groups.setdefault(key, []).append((ts, to_line(rec, skip)))
+        ns, pod = rec.get(nsf, ""), rec.get(podf, "")
+        key = (ns, pod, rec.get(cf, "") if cf else "")
+        inst = rec.get(instf, "") if instf else ""
+        groups.setdefault(key, {}).setdefault(inst, []).append((ts, to_line(rec, skip)))
+        if nodef and rec.get(nodef):
+            pod_nodes[(ns, pod)] = rec[nodef]
         count += 1
     truncated = count >= limit
     log(f"{count} lignes reçues de VictoriaLogs pour {len(groups)} conteneurs"
@@ -287,7 +315,11 @@ def build_bundle(url, since="1h", namespaces=(), fields=None, limit=DEFAULT_LIMI
             pods_json = (kubectl_json(["get", "pods", "-A"], context, log) or {}).get("items")
         nodes_json = (kubectl_json(["get", "nodes"], context, log) or {}).get("items")
     elif use_kubectl:
-        log("kubectl introuvable : le bundle ne contiendra que les logs (pas d'état des pods ni des nœuds)")
+        log("kubectl introuvable : l'état des pods et des nœuds sera déduit des métadonnées des logs")
+    with_kubectl = pods_json is not None
+    if not with_kubectl:
+        log("Sans kubectl : nœuds et redémarrages déduits des métadonnées des logs "
+            f"(nœud : {nodef or 'champ absent'}, instance du conteneur : {instf or 'champ absent'})")
 
     now = dt.datetime.now(dt.timezone.utc)
     cluster = cluster or ctx or urllib.parse.urlparse(url).hostname or "victorialogs"
@@ -308,19 +340,42 @@ def build_bundle(url, since="1h", namespaces=(), fields=None, limit=DEFAULT_LIMI
                         for c in (st.get("initContainerStatuses") or []) + (st.get("containerStatuses") or [])}
             pods[(ns, name)] = {"namespace": ns, "name": name, "node": p.get("spec", {}).get("nodeName", ""),
                                 "phase": st.get("phase", ""), "restarts": restarts, "errors": {}}
-        for (ns, pod, container), lines in sorted(groups.items()):
-            lines.sort(key=lambda x: x[0])
-            path = f"{safe_part(ns, 'ns')}/{safe_part(pod, 'pod')}/{safe_part(container, 'logs')}.log"
-            z.writestr(f"{top}/{path}", "".join(f"{ts} {line}\n" for ts, line in lines))
-            files.append(path)
-            pods.setdefault((ns, pod), {"namespace": ns, "name": pod, "node": "", "phase": "",
-                                        "restarts": {}, "errors": {}})
+        for (ns, pod, container), instances in sorted(groups.items()):
+            # Instances du conteneur dans l'ordre chronologique (ou du compteur de redémarrages) :
+            # la dernière va dans <conteneur>.log, les précédentes dans <conteneur>.previous.log.
+            for lines in instances.values():
+                lines.sort(key=lambda x: x[0])
+            order = sorted(instances, key=lambda k: (int(k) if k.isdigit() and "restart_count" in (instf or "") else 0,
+                                                     instances[k][0][0]))
+            base = f"{safe_part(ns, 'ns')}/{safe_part(pod, 'pod')}/{safe_part(container, 'logs')}"
+            current = instances[order[-1]]
+            previous = sorted((x for k in order[:-1] for x in instances[k]), key=lambda x: x[0])
+            for path, lines in ((base + ".log", current), (base + ".previous.log", previous)):
+                if lines:
+                    z.writestr(f"{top}/{path}", "".join(f"{ts} {line}\n" for ts, line in lines))
+                    files.append(path)
+            entry = pods.get((ns, pod))
+            if entry is None:   # pod inconnu de kubectl : état déduit des métadonnées des logs
+                entry = pods[(ns, pod)] = {"namespace": ns, "name": pod, "node": pod_nodes.get((ns, pod), ""),
+                                           "phase": "", "restarts": {}, "errors": {},
+                                           "restarts_scope": "window", "last_restart": {}}
+            if entry.get("restarts_scope") == "window" and len(order) > 1:
+                last = order[-1]
+                if instf and "restart_count" in instf and last.isdigit():
+                    entry["restarts"][container] = int(last)          # compteur exact (OpenTelemetry)
+                else:
+                    entry["restarts"][container] = len(order) - 1     # instances vues dans la fenêtre
+                entry["last_restart"][container] = current[0][0]
+        nodes_list = [node_entry(n) for n in nodes_json or []]
+        if not with_kubectl:
+            nodes_list = [{"name": n, "conditions": []} for n in sorted(set(pod_nodes.values()))]
         manifest = {
             "cluster": cluster, "source": "victorialogs",
             "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "since_seconds": since_seconds, "hours": max(1, -(-since_seconds // 3600)),
             "truncated": truncated,
-            "nodes": [node_entry(n) for n in nodes_json or []],
+            "cluster_state": "kubectl" if with_kubectl else "logs",
+            "nodes": nodes_list,
             "pods": list(pods.values()),
             "files": [{"name": p} for p in files],
         }

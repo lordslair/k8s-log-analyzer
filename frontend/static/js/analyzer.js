@@ -118,7 +118,8 @@
     const newPod = (ns, name) => ({ key: pk(ns, name), ns, name, node: '', phase: '', restarts: {}, errors: {}, containers: [], files: [], bundle: b });
     if (manifest && Array.isArray(manifest.pods)) {
       for (const p of manifest.pods) {
-        const pod = Object.assign(newPod(p.namespace, p.name), { node: p.node || '', phase: p.phase || '', restarts: p.restarts || {}, errors: p.errors || {} });
+        const pod = Object.assign(newPod(p.namespace, p.name), { node: p.node || '', phase: p.phase || '', restarts: p.restarts || {}, errors: p.errors || {},
+          restartsScope: p.restarts_scope || '', lastRestart: p.last_restart || {} });
         b.pods.push(pod); b.podMap.set(pod.key, pod);
       }
     }
@@ -490,6 +491,7 @@
         const containers = p.containers.length ? p.containers
           : Object.keys(p.restarts).map(name => ({ name, restartCount: p.restarts[name], state: '', reason: '' }));
         const podFilter = { pod: p.key, bundle: b.id };
+        const inWindow = p.restartsScope === 'window'; // redémarrages déduits des logs (sans kubectl)
 
         if (p.phase && !/^(Running|Succeeded)$/.test(p.phase)) {
           const waiting = containers.filter(c => c.state === 'waiting' || (c.state === 'terminated' && c.reason !== 'Completed'));
@@ -531,8 +533,13 @@
             const old = isFinite(lastT) && isFinite(b.windowStart) && lastT < b.windowStart;
             if (old) sev = downgrade(sev);
             add({ sev, cat: 'Kubernetes', bundle: b, source: 'manifest',
-              title: `${plural(rc, 'redémarrage')} ${isInit ? "de l'init container" : 'du conteneur'} ${c.name} (${p.name})`,
+              title: inWindow
+                ? `${rc} redémarrage${rc > 1 ? 's' : ''} ou recréation${rc > 1 ? 's' : ''} ${isInit ? "de l'init container" : 'du conteneur'} ${c.name} (${p.name})`
+                : `${plural(rc, 'redémarrage')} ${isInit ? "de l'init container" : 'du conteneur'} ${c.name} (${p.name})`,
               detail: `${p.ns}/${p.name} sur ${p.node || '?'}.` +
+                (inWindow ? ` Déduit des logs : ${plural(rc + 1, 'instance')} du conteneur dans la fenêtre` +
+                  (p.lastRestart[c.name] ? `, la dernière démarrée vers ${p.lastRestart[c.name]}` : '') +
+                  ". Sans kubectl, on ne distingue pas un redémarrage du conteneur d'une recréation du pod sous le même nom (StatefulSet), et la raison des arrêts n'est pas connue." : '') +
                 (c.lastReason ? ` Dernière terminaison : ${c.lastReason}${c.lastExit != null ? ' (exit ' + c.lastExit + ')' : ''}` : '') +
                 (c.lastFinished ? ` le ${c.lastFinished}` : '') +
                 (old ? ` — antérieur à la fenêtre du bundle (il y a ${plural(daysAgo(lastT, ref), 'jour')}) : les redémarrages sont plus anciens que les logs collectés.`
@@ -553,12 +560,24 @@
       }
     }
 
+    for (const b of bundles) {
+      if (b.manifest && b.manifest.cluster_state === 'logs') {
+        add({ sev: 'info', cat: 'Collecte', bundle: b, source: 'manifest',
+          title: "État du cluster non collecté (bundle sans kubectl)",
+          detail: "Nœuds et redémarrages sont déduits des métadonnées des logs. Absents : phase des pods (Pending, CrashLoopBackOff, ImagePullBackOff), raisons d'arrêt (OOMKilled, code de sortie), état des nœuds (NotReady, pressions), et les pods qui n'ont écrit aucun log dans la fenêtre.",
+          why: "Un pod qui ne démarre pas, ou qui est tué par OOM, n'écrit rien dans ses logs : ces problèmes ne sont pas visibles ici.",
+          action: "Pour un diagnostic complet, regénérer le bundle avec kubectl (--with-kubectl), ou collecter aussi les événements Kubernetes dans VictoriaLogs." });
+      }
+    }
+
     /* --- 3. Logs du conteneur précédent --- */
     for (const f of files) {
       if (f.previous && f.n) {
         add({ sev: 'medium', cat: 'Kubernetes', bundle: f.bundle, source: 'logs',
           title: `Logs du conteneur précédent disponibles : ${f.container} (${f.pod})`,
-          detail: `${plural(f.n, 'ligne')} de l'instance précédente du conteneur.`,
+          detail: `${plural(f.n, 'ligne')} ` + (f.bundle.manifest && f.bundle.manifest.source === 'victorialogs'
+            ? "des instances précédentes du conteneur dans la fenêtre (séparées d'après l'identifiant de conteneur)."
+            : "de l'instance précédente du conteneur."),
           why: "Ces logs montrent ce qui s'est passé juste avant le dernier crash.",
           action: 'Lire la fin de ce fichier.', filter: { files: [f.id] } });
       }
