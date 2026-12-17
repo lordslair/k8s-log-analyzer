@@ -71,3 +71,14 @@ test('signature : identifiants normalisés', () => {
   const b = L.signature('conn 10.9.9.9:1 id 00000000-0000-0000-0000-000000000000 took 9ms');
   assert.equal(a, b);
 });
+
+test('codes couleur ANSI détectés et retirés (avec ou sans ESC)', () => {
+  const clean = '2026-12-17 15:01:05 | level=DEBUG    | __main__:websocket_handler:256 - Client remove OK';
+  for (const E of ['\x1b', '']) {
+    const colored = `${E}[32m2026-12-17 15:01:05${E}[0m | ${E}[36m${E}[1mlevel=DEBUG   ${E}[0m | ${E}[36m__main__${E}[0m:${E}[36mwebsocket_handler${E}[0m:${E}[36m256${E}[0m - ${E}[36m${E}[1mClient remove OK${E}[0m`;
+    const p = parse(colored);
+    assert.equal(p.ansi, 1);
+    assert.equal(L.cleanRest(TS + colored, p.pre, p.ansi), clean);
+    assert.equal(L.stripAnsi(TS + colored), TS + clean);
+  }
+});

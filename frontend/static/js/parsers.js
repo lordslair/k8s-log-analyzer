@@ -145,6 +145,8 @@
     const r = pre ? raw.slice(pre) : raw;
     return ansi ? r.replace(RE_ANSI, '') : r;
   }
+  /** Removes terminal color codes (ANSI SGR sequences, with or without the ESC character). */
+  const stripAnsi = s => s.replace(RE_ANSI, '');
 
-  Object.assign(root.LBA, { parseLine, signature, cleanRest, LEVELS, LEVEL_LABELS });
+  Object.assign(root.LBA, { parseLine, signature, cleanRest, stripAnsi, LEVELS, LEVEL_LABELS });
 })(typeof window !== 'undefined' ? window : globalThis);

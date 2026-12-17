@@ -914,7 +914,8 @@
     $$('.file', tree).forEach(d => d.onclick = () => { F.files = new Set([+d.dataset.fid]); renderTree(); applyLogFilter(); });
   }
 
-  /* Export de la vue courante : lignes brutes (horodatage k8s compris), dans l'ordre affiché.
+  /* Export de la vue courante : lignes brutes (horodatage k8s compris), dans l'ordre affiché,
+     sans les codes couleur du terminal (comme à l'affichage).
      Vue fusionnée : chaque ligne est préfixée par namespace/pod/conteneur. */
   function exportLogView() {
     const m = S.model, rows = filteredRows;
@@ -926,7 +927,9 @@
     let chunk = [];
     for (let k = 0; k < rows.length; k++) {
       const f = m.files[L.refFile(rows[k])];
-      let line = L.lineRaw(f, L.refIdx(rows[k]));
+      const i = L.refIdx(rows[k]);
+      let line = L.lineRaw(f, i);
+      if (f.A && f.A[i]) line = L.stripAnsi(line);
       if (merged) {
         if (!labels.has(f.id)) labels.set(f.id, L.fileLabel(f) + ' | ');
         line = labels.get(f.id) + line;
