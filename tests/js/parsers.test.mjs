@@ -82,3 +82,18 @@ test('codes couleur ANSI détectés et retirés (avec ou sans ESC)', () => {
     assert.equal(L.stripAnsi(TS + colored), TS + clean);
   }
 });
+
+test('codes couleur ANSI au milieu de la ligne (avec ou sans ESC)', () => {
+  for (const E of ['\x1b', '']) {
+    const colored = `2026-12-17T14:41:25.815Z [MASTER] ${E}[32minfo${E}[39m: Purging orphaned upload files: [ COMPLETED ]`;
+    const p = parse(colored);
+    assert.equal(p.ansi, 1);
+    assert.equal(L.cleanRest(TS + colored, p.pre, p.ansi), '2026-12-17T14:41:25.815Z [MASTER] info: Purging orphaned upload files: [ COMPLETED ]');
+  }
+});
+
+test('crochets ordinaires non pris pour des codes couleur', () => {
+  const p = parse('2026-12-17T14:41:25.815Z [MASTER] [worker-1] job [3m] done');
+  assert.equal(p.ansi, 0);
+  assert.equal(p.rest, '2026-12-17T14:41:25.815Z [MASTER] [worker-1] job [3m] done');
+});

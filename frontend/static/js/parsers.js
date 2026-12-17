@@ -24,6 +24,8 @@
 
   const RE_K8S_TS = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?/;
   const RE_ANSI = /\x1b?\[[0-9;]*m/g;
+  // Without ESC (lost by some log pipelines), a color code mid-line is only trusted when a reset code follows it
+  const RE_ANSI_BARE = /\[[0-9;]*\d+m.*\[(?:0|22|39|49)?m/;
 
   // Formats
   const RE_ACCESS = /^(\S+) \S+ \S+ \[[^\]]+\] "(\w+) (\S+)[^"]*" (\d{3}) \S+(?: "[^"]*" "([^"]*)")?/;
@@ -47,7 +49,9 @@
     const m0 = RE_K8S_TS.exec(raw);
     let pre = 0, ansi = 0;
     if (m0) { t = Date.parse(m0[1]); pre = m0[0].length; rest = raw.slice(pre); }
-    if (rest.indexOf('[') !== -1 && (rest.charCodeAt(0) === 27 || rest.indexOf('m') < 12)) { rest = rest.replace(RE_ANSI, ''); ansi = 1; }
+    if (rest.indexOf('[') !== -1 && (rest.indexOf('\x1b[') !== -1 || rest.indexOf('m') < 12 || RE_ANSI_BARE.test(rest))) {
+      rest = rest.replace(RE_ANSI, ''); ansi = 1;
+    }
 
     const out = { t, l: 1, m: '', c: '', h: 0, ms: 0, rest, pre, ansi };
     const ch = rest.charCodeAt(0);
