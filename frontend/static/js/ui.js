@@ -826,6 +826,7 @@
           <span class="dim">à</span><input type="datetime-local" id="lgTo" step="60" value="${isFinite(F.to) ? new Date(F.to).toISOString().slice(0, 16) : ''}">
           <span class="dim">UTC</span>
           <button class="btn small" id="lgReset">Réinitialiser</button>
+          <button class="btn small" id="lgExport" title="Télécharge les lignes affichées (fichiers cochés + filtres actifs) dans un fichier .log">Exporter la vue</button>
         </div>
         <div class="active-filters" id="lgChips"></div>
         <div class="logs-status"><span id="lgCount"></span><span class="dim">Clic sur une ligne : détail · double-clic : contexte complet du fichier</span></div>
@@ -842,6 +843,7 @@
     $('#lgFrom').onchange = e => { F.from = parseLocal(e.target.value); applyLogFilter(); };
     $('#lgTo').onchange = e => { F.to = parseLocal(e.target.value); applyLogFilter(); };
     $('#lgReset').onclick = () => { S.logs = defaultLogFilter(); selectedRef = null; renderLogs(); };
+    $('#lgExport').onclick = exportLogView;
     $('#lgAll').onclick = () => { F.files.clear(); renderTree(); applyLogFilter(); };
     $('#lgNone').onclick = () => { F.files = new Set([-1]); renderTree(); applyLogFilter(); };
     $('#lgErr').onclick = () => { F.files = new Set(m.files.filter(f => f.counts[3] + f.counts[4] > 0).map(f => f.id)); renderTree(); applyLogFilter(); };
@@ -912,6 +914,37 @@
     $$('.file', tree).forEach(d => d.onclick = () => { F.files = new Set([+d.dataset.fid]); renderTree(); applyLogFilter(); });
   }
 
+  /* Export de la vue courante : lignes brutes (horodatage k8s compris), dans l'ordre affiché.
+     Vue fusionnée : chaque ligne est préfixée par namespace/pod/conteneur. */
+  function exportLogView() {
+    const m = S.model, rows = filteredRows;
+    if (!rows.length) return;
+    const fids = new Set();
+    for (let k = 0; k < rows.length && fids.size < 2; k++) fids.add(L.refFile(rows[k]));
+    const merged = fids.size > 1;
+    const parts = [], labels = new Map();
+    let chunk = [];
+    for (let k = 0; k < rows.length; k++) {
+      const f = m.files[L.refFile(rows[k])];
+      let line = L.lineRaw(f, L.refIdx(rows[k]));
+      if (merged) {
+        if (!labels.has(f.id)) labels.set(f.id, L.fileLabel(f) + ' | ');
+        line = labels.get(f.id) + line;
+      }
+      chunk.push(line);
+      if (chunk.length === 10000) { parts.push(chunk.join('\n') + '\n'); chunk = []; }
+    }
+    if (chunk.length) parts.push(chunk.join('\n') + '\n');
+    const one = merged ? null : m.files[[...fids][0]];
+    const name = one ? `${one.ns}_${one.pod}_${one.container}${one.previous ? '.previous' : ''}` : 'logs';
+    const ts = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(parts, { type: 'text/plain;charset=utf-8' }));
+    a.download = `${name.replace(/[^\w.-]+/g, '_')}-${ts}.log`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
   let currentMatcher = null;
   const refEntry = r => { const f = S.model.files[L.refFile(r)]; return L.entry(f, L.refIdx(r)); };
 
@@ -962,6 +995,7 @@
       if (k === 'time') { F.from = NaN; F.to = NaN; $('#lgFrom').value = ''; $('#lgTo').value = ''; }
       applyLogFilter();
     });
+    $('#lgExport').disabled = filteredRows.length === 0;
     $('#vspacer').style.height = totalPx() + 'px';
     const vl = $('#vlist');
     if (pendingScrollTo != null) {
